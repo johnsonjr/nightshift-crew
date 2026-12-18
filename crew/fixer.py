@@ -12,6 +12,7 @@ The fixer never merges, never pushes and never forces anything.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -38,6 +39,21 @@ def _get(item, key, default=""):
     if isinstance(item, dict):
         return item.get(key, default)
     return getattr(item, key, default)
+
+
+#: Characters allowed in evidence filenames and branch name fragments.
+_SAFE_KEY_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def _safe_key_fragment(issue_key) -> str:
+    """Reduce ``issue_key`` to characters safe for file paths and branches.
+
+    Keeps only ``[A-Za-z0-9_-]`` and replaces everything else with ``-``,
+    so a hostile key such as ``../../etc/passwd`` can never escape the
+    evidence directory or the ``crew/`` branch namespace. Queue identities
+    are left untouched; only path/branch derivations use this.
+    """
+    return _SAFE_KEY_CHARS.sub("-", issue_key)
 
 
 def build_prompt(item) -> str:
@@ -128,8 +144,9 @@ def fix_one(queue, repos_root, runner=None, git=None):
     implementations) so tests can run without real Tirion or git.
 
     The item is marked ``attempted`` before anything runs, then a
-    ``crew/<first 8 chars of issue_key>`` branch is created in the
-    checkout. On runner exit 0 with a non-empty ``git diff`` the item
+    ``crew/<first 8 chars of the sanitized issue_key>`` branch is created
+    in the checkout (only ``[A-Za-z0-9_-]`` survive into branch names and
+    evidence filenames). On runner exit 0 with a non-empty ``git diff`` the item
     moves to ``tests_run``; on non-zero exit or an empty diff it moves to
     ``failed``. Returns summary counts (plus ``issue_key`` and ``branch``
     when something was claimed); ``{'claimed': 0}`` when the queue is
@@ -163,11 +180,12 @@ def fix_one(queue, repos_root, runner=None, git=None):
         return result
 
     checkout = Path(repos_root) / dir_name
-    branch = f"crew/{item.issue_key[:8]}"
+    safe_key = _safe_key_fragment(item.issue_key)
+    branch = f"crew/{safe_key[:8]}"
     result["branch"] = branch
 
     evidence_dir = Path(repos_root) / "evidence"
-    evidence_path = evidence_dir / f"{item.issue_key}-run.log"
+    evidence_path = evidence_dir / f"{safe_key}-run.log"
     command = build_command(item, evidence_path)
 
     # Create the fix branch in the target checkout.
@@ -179,8 +197,8 @@ def fix_one(queue, repos_root, runner=None, git=None):
 
     # Run Tirion against the checkout, capturing stdout/stderr as evidence.
     run_result = runner(command, cwd=str(checkout), timeout=_RUNNER_TIMEOUT)
-    _write_text(evidence_dir / f"{item.issue_key}-stdout.log", getattr(run_result, "stdout", ""))
-    _write_text(evidence_dir / f"{item.issue_key}-stderr.log", getattr(run_result, "stderr", ""))
+    _write_text(evidence_dir / f"{safe_key}-stdout.log", getattr(run_result, "stdout", ""))
+    _write_text(evidence_dir / f"{safe_key}-stderr.log", getattr(run_result, "stderr", ""))
 
     if getattr(run_result, "returncode", 1) != 0:
         queue.set_status(item.issue_key, "failed")

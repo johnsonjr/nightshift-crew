@@ -180,3 +180,26 @@ class TestFixOne:
         evidence = tmp_path / "evidence"
         assert (evidence / "CLICK-1234567890-stdout.log").read_text() == "OUT"
         assert (evidence / "CLICK-1234567890-stderr.log").read_text() == "ERR"
+
+    def test_malicious_issue_key_is_sanitized(self, queue, tmp_path):
+        queue.enqueue(make_item(key="../../etc/passwd"))
+        runner = FakeRunner(returncode=0, stdout="OUT", stderr="ERR")
+        git = FakeGit()
+        result = fix_one(queue, tmp_path, runner=runner, git=git)
+
+        # Each '/' becomes '-', so the branch and filenames can never
+        # traverse out of the evidence dir or the crew/ namespace.
+        assert result["branch"] == "crew/------et"
+        assert git.calls[0]["argv"] == ["checkout", "-b", "crew/------et"]
+
+        evidence = tmp_path / "evidence"
+        assert (evidence / "------etc-passwd-stdout.log").read_text() == "OUT"
+        assert (evidence / "------etc-passwd-stderr.log").read_text() == "ERR"
+        assert not (tmp_path / "etc").exists()
+        assert sorted(p.name for p in evidence.iterdir()) == [
+            "------etc-passwd-stderr.log",
+            "------etc-passwd-stdout.log",
+        ]
+
+        # The queue identity itself is never rewritten.
+        assert queue.get("../../etc/passwd").status == "tests_run"
