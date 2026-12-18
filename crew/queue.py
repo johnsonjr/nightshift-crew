@@ -139,19 +139,21 @@ class WorkQueue:
         for row in self._conn.execute(
             "SELECT status, COUNT(*) AS n FROM queue GROUP BY status"
         ):
-            counts[row["status"]] = row["n"]
+            data = dict(row)
+            counts[data["status"]] = data["n"]
         return counts
 
     @staticmethod
     def _row_to_item(row: sqlite3.Row) -> QueueItem:
+        data = dict(row)
         return QueueItem(
-            issue_key=row["issue_key"],
-            repo=row["repo"],
-            rule=row["rule"],
-            file=row["file"],
-            line=row["line"],
-            severity=row["severity"],
-            status=row["status"],
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
+            issue_key=data["issue_key"],
+            repo=data["repo"],
+            rule=data["rule"],
+            file=data["file"],
+            line=data["line"],
+            severity=data["severity"],
+            status=data["status"],
+            created_at=data["created_at"],
+            updated_at=data["updated_at"],
         )
