@@ -42,6 +42,7 @@ class QueueItem:
     status: str = _INITIAL_STATUS
     created_at: str = ""
     updated_at: str = ""
+    message: str = ""
 
 
 class WorkQueue:
@@ -60,12 +61,23 @@ class WorkQueue:
                 file       TEXT NOT NULL,
                 line       INTEGER NOT NULL,
                 severity   TEXT NOT NULL,
+                message    TEXT NOT NULL DEFAULT '',
                 status     TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
             """
         )
+        # Migration: databases created before the message column existed lack
+        # it; add it so old queue files keep working.
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(queue)")
+        }
+        if "message" not in columns:
+            self._conn.execute(
+                "ALTER TABLE queue ADD COLUMN message TEXT NOT NULL DEFAULT ''"
+            )
         self._conn.commit()
 
     def close(self):
@@ -83,8 +95,8 @@ class WorkQueue:
         self._conn.execute(
             """
             INSERT INTO queue (issue_key, repo, rule, file, line, severity,
-                               status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               message, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 item.issue_key,
@@ -93,6 +105,7 @@ class WorkQueue:
                 item.file,
                 item.line,
                 item.severity,
+                item.message,
                 _INITIAL_STATUS,
                 now,
                 now,
@@ -156,4 +169,5 @@ class WorkQueue:
             status=data["status"],
             created_at=data["created_at"],
             updated_at=data["updated_at"],
+            message=data.get("message", ""),
         )

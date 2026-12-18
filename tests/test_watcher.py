@@ -25,7 +25,7 @@ def queue(tmp_path):
 
 
 def make_issue(key="CLICK-1", project="johnsonjr_click", rule="python:S1234",
-                severity="MAJOR", line=42):
+                severity="MAJOR", line=42, message=""):
     return {
         "key": key,
         "project": project,
@@ -33,6 +33,7 @@ def make_issue(key="CLICK-1", project="johnsonjr_click", rule="python:S1234",
         "rule": rule,
         "line": line,
         "severity": severity,
+        "message": message,
     }
 
 
@@ -60,6 +61,7 @@ class TestToQueueItem:
             "file": "src/app.py",
             "line": 42,
             "severity": "MAJOR",
+            "message": "",
         }
 
     def test_missing_optional_fields_default(self):
@@ -67,8 +69,30 @@ class TestToQueueItem:
                  "component": "johnsonjr_click:a.py"}
         item = to_queue_item(issue, "johnsonjr/click")
         assert item["rule"] == ""
-        assert item["line"] is None
+        assert item["line"] == 0
         assert item["severity"] == ""
+
+    def test_file_level_issue_without_line_defaults_to_zero(self):
+        issue = make_issue(key="CLICK-3")
+        del issue["line"]
+        item = to_queue_item(issue, "johnsonjr/click")
+        assert item["line"] == 0
+
+    def test_none_line_defaults_to_zero(self):
+        issue = make_issue(key="CLICK-4", line=None)
+        item = to_queue_item(issue, "johnsonjr/click")
+        assert item["line"] == 0
+
+    def test_message_is_passed_through(self):
+        issue = make_issue(key="CLICK-5", message="Refactor this function")
+        item = to_queue_item(issue, "johnsonjr/click")
+        assert item["message"] == "Refactor this function"
+
+    def test_missing_message_defaults_to_empty_string(self):
+        issue = {"key": "CLICK-6", "project": "johnsonjr_click",
+                 "component": "johnsonjr_click:a.py"}
+        item = to_queue_item(issue, "johnsonjr/click")
+        assert item["message"] == ""
 
 
 class TestPollOnceSafe:
