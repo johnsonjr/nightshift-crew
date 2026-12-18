@@ -2,6 +2,11 @@
 .claude-flow/
 .swarm/
 
+# Night Shift runtime
+node_modules/
+runs/
+*.log
+
 # Python
 __pycache__/
 *.py[cod]

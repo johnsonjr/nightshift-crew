@@ -1,0 +1,7 @@
+{
+  "allowed_repos": ["johnsonjr/click", "johnsonjr/requests"],
+  "allowed_rule_prefixes": [],
+  "max_issues_per_night": 12,
+  "require_tests_pass": true,
+  "require_sonarqube_gate": true
+}
