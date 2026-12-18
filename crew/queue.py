@@ -1,0 +1,157 @@
+"""Persisted work queue backed by SQLite.
+
+Only the Python standard library is used. Items are identified by a unique
+``issue_key``, which serves as the idempotency identity: enqueueing an issue
+that already exists in any status is a no-op.
+"""
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, Optional
+
+#: Valid statuses an item may move through. Order is informational only.
+STATUSES = (
+    "queued",
+    "attempted",
+    "tests_run",
+    "pr_opened",
+    "verified",
+    "merged",
+    "failed",
+    "rejected",
+)
+
+_INITIAL_STATUS = "queued"
+
+
+def _now() -> str:
+    """UTC timestamp in a stable, sortable ISO-8601 form."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class QueueItem:
+    issue_key: str
+    repo: str
+    rule: str
+    file: str
+    line: int
+    severity: str
+    status: str = _INITIAL_STATUS
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class WorkQueue:
+    """A durable work queue stored in a single SQLite file."""
+
+    def __init__(self, db_path):
+        self.db_path = str(db_path)
+        self._conn = sqlite3.connect(self.db_path)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS queue (
+                issue_key  TEXT PRIMARY KEY,
+                repo       TEXT NOT NULL,
+                rule       TEXT NOT NULL,
+                file       TEXT NOT NULL,
+                line       INTEGER NOT NULL,
+                severity   TEXT NOT NULL,
+                status     TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.commit()
+
+    def close(self):
+        self._conn.close()
+
+    def enqueue(self, item: QueueItem) -> bool:
+        """Insert ``item`` as queued. Returns False if issue_key already
+        exists in any status, True when a new row was inserted."""
+        existing = self._conn.execute(
+            "SELECT 1 FROM queue WHERE issue_key = ?", (item.issue_key,)
+        ).fetchone()
+        if existing is not None:
+            return False
+        now = _now()
+        self._conn.execute(
+            """
+            INSERT INTO queue (issue_key, repo, rule, file, line, severity,
+                               status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                item.issue_key,
+                item.repo,
+                item.rule,
+                item.file,
+                item.line,
+                item.severity,
+                _INITIAL_STATUS,
+                now,
+                now,
+            ),
+        )
+        self._conn.commit()
+        return True
+
+    def next_queued(self) -> Optional[QueueItem]:
+        """Return the oldest queued item (by creation order), or None."""
+        row = self._conn.execute(
+            """
+            SELECT * FROM queue
+            WHERE status = ?
+            ORDER BY created_at ASC, rowid ASC
+            LIMIT 1
+            """,
+            (_INITIAL_STATUS,),
+        ).fetchone()
+        return self._row_to_item(row) if row is not None else None
+
+    def set_status(self, issue_key: str, status: str) -> bool:
+        """Move an item to ``status``, bumping updated_at. Returns True if a
+        row was updated. Raises ValueError on an unknown status."""
+        if status not in STATUSES:
+            raise ValueError(f"unknown status: {status!r}")
+        cursor = self._conn.execute(
+            "UPDATE queue SET status = ?, updated_at = ? WHERE issue_key = ?",
+            (status, _now(), issue_key),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def get(self, issue_key: str) -> Optional[QueueItem]:
+        """Return the item with this issue_key, or None."""
+        row = self._conn.execute(
+            "SELECT * FROM queue WHERE issue_key = ?", (issue_key,)
+        ).fetchone()
+        return self._row_to_item(row) if row is not None else None
+
+    def counts_by_status(self) -> Dict[str, int]:
+        """Number of items per status; every known status is always present."""
+        counts: Dict[str, int] = {status: 0 for status in STATUSES}
+        for row in self._conn.execute(
+            "SELECT status, COUNT(*) AS n FROM queue GROUP BY status"
+        ):
+            counts[row["status"]] = row["n"]
+        return counts
+
+    @staticmethod
+    def _row_to_item(row: sqlite3.Row) -> QueueItem:
+        return QueueItem(
+            issue_key=row["issue_key"],
+            repo=row["repo"],
+            rule=row["rule"],
+            file=row["file"],
+            line=row["line"],
+            severity=row["severity"],
+            status=row["status"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
