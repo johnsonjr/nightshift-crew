@@ -1,28 +1,28 @@
 # nightshift-crew
 
-A Python framework for coordinating a crew of AI agents, each with a role, that work together on tasks.
+nightshift-crew is an autonomous multi-agent crew (Omega) that fixes real SonarQube
+issues overnight on forks of [pallets/click](https://github.com/pallets/click) and
+[psf/requests](https://github.com/psf/requests). Tirion acts as the main code writer,
+an independent Verifier reviews every change, and a SonarQube PR quality gate must pass
+before any fix is merged.
 
-> Status: early skeleton. The design and code are not yet implemented.
+## Architecture
 
-## Planned scope
+- **Watcher** — triages SonarQube findings on the target forks and queues fixable issues.
+- **Fixer** — drives Tirion to produce the code changes for each queued issue.
+- **Verifier** — independently reviews each proposed fix before it goes to the gate.
+- **Reporter** — records outcomes and reports on the overnight run.
 
-- Define agents with roles, goals, and tools.
-- Define tasks and assign them to agents.
-- Run a crew: sequential or coordinated execution, with results passed between agents.
-- Keep configuration (agents, tasks) in versioned files, not hard-coded.
+## How to run
 
-## Setup
+Setup instructions land with the crew scaffold.
 
-TBD. Expected to use a Python virtual environment and a `pyproject.toml`.
+## Tools
 
-## Usage
-
-TBD.
-
-## Development
-
-TBD: test runner, linter, and CI workflow.
+- Tirion is the main build tool: it writes the code changes.
+- Omega orchestrates the crew.
+- SonarQube Cloud gates merges via its PR quality gate.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE).
