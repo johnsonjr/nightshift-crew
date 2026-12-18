@@ -71,7 +71,9 @@ def to_queue_item(issue, repo):
     """Convert a raw SonarQube issue dict into a queue-item dict.
 
     The ``component`` field carries a ``<project_key>:`` prefix which is
-    stripped, leaving the repo-relative file path.
+    stripped, leaving the repo-relative file path. File-level issues have no
+    ``line`` field; a missing or None ``line`` defaults to 0 because the queue
+    column is NOT NULL.
     """
     component = issue.get("component", "")
     project_key = issue.get("project", "")
@@ -82,13 +84,15 @@ def to_queue_item(issue, repo):
         file = component.split(":", 1)[1]
     else:
         file = component
+    line = issue.get("line")
     return {
         "issue_key": issue["key"],
         "repo": repo,
         "rule": issue.get("rule", ""),
         "file": file,
-        "line": issue.get("line"),
+        "line": line if line is not None else 0,
         "severity": issue.get("severity", ""),
+        "message": issue.get("message", ""),
     }
 
 

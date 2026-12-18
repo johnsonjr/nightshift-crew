@@ -1,5 +1,6 @@
 """Tests for the SQLite-backed work queue."""
 
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -153,3 +154,100 @@ class TestCountsByStatus:
             assert q2.counts_by_status()["queued"] == 1
         finally:
             q2.close()
+
+
+class TestMessage:
+    def test_message_round_trips_through_enqueue_and_get(self, queue):
+        queue.enqueue(make_item(message="Fix the nested if statement"))
+        item = queue.get("CLICK-1")
+        assert item is not None
+        assert item.message == "Fix the nested if statement"
+
+    def test_message_round_trips_through_next_queued(self, queue):
+        queue.enqueue(make_item("CLICK-1", message="Remove unused import"))
+        item = queue.next_queued()
+        assert item is not None
+        assert item.message == "Remove unused import"
+
+    def test_message_defaults_to_empty_string(self, queue):
+        queue.enqueue(make_item())
+        assert queue.get("CLICK-1").message == ""
+
+    def test_message_persists_across_instances(self, tmp_path):
+        db_path = tmp_path / "queue.db"
+        q1 = WorkQueue(db_path)
+        q1.enqueue(make_item("CLICK-1", message="Persist me"))
+        q1.close()
+
+        q2 = WorkQueue(db_path)
+        try:
+            assert q2.get("CLICK-1").message == "Persist me"
+        finally:
+            q2.close()
+
+
+class TestLegacyMigration:
+    """Opening a queue file written before the message column existed."""
+
+    @staticmethod
+    def _make_legacy_db(db_path):
+        conn = sqlite3.connect(db_path)
+        conn.execute(
+            """
+            CREATE TABLE queue (
+                issue_key  TEXT PRIMARY KEY,
+                repo       TEXT NOT NULL,
+                rule       TEXT NOT NULL,
+                file       TEXT NOT NULL,
+                line       INTEGER NOT NULL,
+                severity   TEXT NOT NULL,
+                status     TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO queue (issue_key, repo, rule, file, line, severity,"
+            " status, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("CLICK-1", "johnsonjr/click", "python:S1234", "click/core.py",
+             42, "MAJOR", "queued", "2024-01-01T00:00:00+00:00",
+             "2024-01-01T00:00:00+00:00"),
+        )
+        conn.commit()
+        conn.close()
+
+    def test_opening_pre_existing_db_without_message_column_works(self, tmp_path):
+        db_path = tmp_path / "legacy.db"
+        self._make_legacy_db(db_path)
+
+        queue = WorkQueue(db_path)
+        try:
+            # The column was added; old rows read back with the default.
+            assert queue.get("CLICK-1").message == ""
+            # New items still round-trip their message.
+            assert queue.enqueue(make_item("CLICK-2", message="New issue")) is True
+            assert queue.get("CLICK-2").message == "New issue"
+        finally:
+            queue.close()
+
+    def test_next_queued_works_after_migration(self, tmp_path):
+        db_path = tmp_path / "legacy.db"
+        self._make_legacy_db(db_path)
+
+        queue = WorkQueue(db_path)
+        try:
+            item = queue.next_queued()
+            assert item is not None
+            assert item.issue_key == "CLICK-1"
+            assert item.message == ""
+        finally:
+            queue.close()
+
+    def test_reopening_migrated_db_does_not_realter(self, tmp_path):
+        db_path = tmp_path / "queue.db"
+        q1 = WorkQueue(db_path)
+        q1.close()
+        q2 = WorkQueue(db_path)  # must not raise; column already present
+        q2.close()
