@@ -4,7 +4,7 @@ Only the Python standard library is used. Persistence goes through
 ``crew.queue.WorkQueue``. For each claimed item the fixer marks it
 ``attempted`` *before* doing any work (so a crash leaves a visible
 attempted item instead of a silent repeat), creates a
-``crew/<issue-key-prefix>`` branch in the target checkout, runs Tirion
+``crew/<issue-key>`` branch in the target checkout, runs Tirion
 via an injectable runner callable and inspects the resulting ``git diff``.
 The fixer never merges, never pushes and never forces anything.
 """
@@ -155,10 +155,12 @@ def fix_one(queue, repos_root, runner=None, git=None):
     and ``git`` are injectable callables (defaulting to subprocess-based
     implementations) so tests can run without real Tirion or git.
 
-    The item is marked ``attempted`` before anything runs, then a
-    ``crew/<first 8 chars of the sanitized issue_key>`` branch is created
-    in the checkout (only ``[A-Za-z0-9_-]`` survive into branch names and
-    evidence filenames). On runner exit 0 with a non-empty ``git diff`` the item
+    The item is marked ``attempted`` before anything runs, then the
+    checkout is moved to ``main`` (so fixes never stack on a previous crew
+    branch) and a ``crew/<full sanitized issue_key>`` branch is created in
+    it (only ``[A-Za-z0-9_-]`` survive into branch names and evidence
+    filenames). If the ``main`` checkout fails the item is marked
+    ``failed`` and nothing else runs. On runner exit 0 with a non-empty ``git diff`` the item
     moves to ``tests_run``; on non-zero exit or an empty diff it moves to
     ``failed``. Returns summary counts (plus ``issue_key`` and ``branch``
     when something was claimed); ``{'claimed': 0}`` when the queue is
@@ -193,12 +195,19 @@ def fix_one(queue, repos_root, runner=None, git=None):
 
     checkout = Path(repos_root) / dir_name
     safe_key = _safe_key_fragment(item.issue_key)
-    branch = f"crew/{safe_key[:8]}"
+    branch = f"crew/{safe_key}"
     result["branch"] = branch
 
     evidence_dir = Path(repos_root) / "evidence"
     evidence_path = evidence_dir / f"{safe_key}-run.log"
     command = build_command(item, evidence_path)
+
+    # Start from main so fixes never stack on a previous crew branch.
+    main_result = git(["checkout", "main"], cwd=str(checkout))
+    if getattr(main_result, "returncode", 1) != 0:
+        queue.set_status(item.issue_key, "failed")
+        result["failed"] = 1
+        return result
 
     # Create the fix branch in the target checkout.
     branch_result = git(["checkout", "-b", branch], cwd=str(checkout))
