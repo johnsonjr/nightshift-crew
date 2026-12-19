@@ -90,6 +90,7 @@ def build_prompt(item) -> str:
             "- Do not add suppression comments (no nosec, no noqa, no equivalent).",
             "- Do not run tests.",
             "- Do not commit.",
+            "- Do not use web search or any network tool.",
             "- Read files using shell commands such as cat or sed; do not use the read_slice tool.",
         ]
     )

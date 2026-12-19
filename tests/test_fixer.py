@@ -70,6 +70,7 @@ class TestBuildPrompt:
         assert "Modify only the file listed above" in prompt
         assert "Do not add suppression comments" in prompt
         assert "Do not commit" in prompt
+        assert "Do not use web search or any network tool" in prompt
 
     def test_prompt_directs_shell_file_reads(self):
         prompt = build_prompt(make_item())
