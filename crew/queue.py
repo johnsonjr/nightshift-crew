@@ -127,6 +127,16 @@ class WorkQueue:
         ).fetchone()
         return self._row_to_item(row) if row is not None else None
 
+    def all_items(self) -> list:
+        """Return every item in the queue, ordered by creation time."""
+        rows = self._conn.execute(
+            """
+            SELECT * FROM queue
+            ORDER BY created_at ASC, rowid ASC
+            """
+        ).fetchall()
+        return [self._row_to_item(row) for row in rows]
+
     def set_status(self, issue_key: str, status: str) -> bool:
         """Move an item to ``status``, bumping updated_at. Returns True if a
         row was updated. Raises ValueError on an unknown status."""
