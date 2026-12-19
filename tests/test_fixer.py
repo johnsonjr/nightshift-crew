@@ -79,6 +79,15 @@ class TestBuildPrompt:
             "do not use the read_slice tool." in prompt
         )
 
+    def test_prompt_constraints_minimal_direct_shell_edits(self):
+        prompt = build_prompt(make_item())
+        assert "Make the smallest change that resolves the issue." in prompt
+        assert "Edit the file directly; do not explore unrelated files." in prompt
+        assert (
+            "Use only simple shell commands; "
+            "no command substitution or inline code." in prompt
+        )
+
     def test_file_level_issue_is_described_as_such(self):
         prompt = build_prompt(make_item(line=0))
         assert "file-level" in prompt
@@ -91,7 +100,7 @@ class TestBuildCommand:
         assert argv[0] == "tirion"
         assert "--prompt-permission-mode" in argv
         assert "fail-on-ask" in argv
-        assert "qwen/qwen4-35b-a3b" in argv
+        assert "z-ai/glm-5.3-flash" in argv
         assert "--format" in argv
         assert "result-json" in argv
         assert "--build-provider-profile" in argv
