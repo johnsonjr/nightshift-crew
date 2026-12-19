@@ -199,12 +199,14 @@ class TestRenderReport:
         report = render_report(items, {}, GENERATED_AT)
         assert "DICT-1" in section(report, "Done")
 
-    def test_rendering_is_deterministic(self):
+    def test_report_contains_timestamp_counts_and_queued_item(self):
         items = [QueueItem(issue_key="CLICK-1", repo="johnsonjr/click",
                            rule="python:S1234", file="a.py", line=1,
                            severity="MAJOR", message="m", status="queued")]
-        assert render_report(items, {}, GENERATED_AT) == \
-            render_report(items, {}, GENERATED_AT)
+        report = render_report(items, {}, GENERATED_AT)
+        assert f"Generated: {GENERATED_AT}" in report
+        assert "| queued | 1 |" in section(report, "Counts")
+        assert "a.py" in section(report, "Still queued")
 
 
 class TestWriteReport:
