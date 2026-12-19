@@ -71,6 +71,13 @@ class TestBuildPrompt:
         assert "Do not add suppression comments" in prompt
         assert "Do not commit" in prompt
 
+    def test_prompt_directs_shell_file_reads(self):
+        prompt = build_prompt(make_item())
+        assert (
+            "- Read files using shell commands such as cat or sed; "
+            "do not use the read_slice tool." in prompt
+        )
+
     def test_file_level_issue_is_described_as_such(self):
         prompt = build_prompt(make_item(line=0))
         assert "file-level" in prompt
