@@ -156,6 +156,21 @@ class TestCountsByStatus:
             q2.close()
 
 
+class TestAllItems:
+    def test_all_items_empty_queue_returns_empty_list(self, queue):
+        assert queue.all_items() == []
+
+    def test_all_items_preserves_creation_order_across_statuses(self, queue):
+        queue.enqueue(make_item("CLICK-1"))
+        queue.enqueue(make_item("CLICK-2"))
+        queue.enqueue(make_item("CLICK-3"))
+        queue.set_status("CLICK-2", "failed")
+        queue.set_status("CLICK-3", "merged")
+        items = queue.all_items()
+        assert [item.issue_key for item in items] == ["CLICK-1", "CLICK-2", "CLICK-3"]
+        assert [item.status for item in items] == ["queued", "failed", "merged"]
+
+
 class TestMessage:
     def test_message_round_trips_through_enqueue_and_get(self, queue):
         queue.enqueue(make_item(message="Fix the nested if statement"))
