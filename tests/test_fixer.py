@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from crew.fixer import REPO_PATHS, build_command, build_prompt, fix_one
+from crew.fixer import REPO_PATHS, _write_text, build_command, build_prompt, fix_one
 from crew.queue import QueueItem, WorkQueue
 
 
@@ -38,6 +38,21 @@ class TestRepoPaths:
             "johnsonjr/click": "click",
             "johnsonjr/requests": "requests",
         }
+
+
+class TestWriteText:
+    def test_refuses_path_escaping_base_dir(self, tmp_path):
+        base_dir = tmp_path / "evidence"
+        outside = tmp_path / "outside" / "escape.log"
+        with pytest.raises(ValueError):
+            _write_text(outside, "boom", base_dir)
+        assert not outside.exists()
+
+    def test_writes_inside_base_dir(self, tmp_path):
+        base_dir = tmp_path / "evidence"
+        target = base_dir / "run.log"
+        _write_text(target, "ok", base_dir)
+        assert target.read_text() == "ok"
 
 
 class TestBuildPrompt:

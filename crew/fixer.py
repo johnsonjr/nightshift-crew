@@ -125,14 +125,26 @@ def _default_git(argv, cwd=None):
     )
 
 
-def _write_text(path: Path, content) -> None:
-    """Write runner output (str or bytes) to an evidence file."""
+def _write_text(path: Path, content, base_dir: Path) -> None:
+    """Write runner output (str or bytes) to an evidence file.
+
+    ``base_dir`` is the containment barrier: the resolved target path must
+    be inside ``base_dir.resolve()`` or a :class:`ValueError` is raised and
+    nothing is written, so a traversing path can never escape the evidence
+    directory.
+    """
     if content is None:
         content = ""
     if isinstance(content, bytes):
         content = content.decode("utf-8", errors="replace")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    resolved = path.resolve()
+    root = Path(base_dir).resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(
+            f"refusing to write {path!r} outside {root!r}"
+        )
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    resolved.write_text(content, encoding="utf-8")
 
 
 def fix_one(queue, repos_root, runner=None, git=None):
@@ -197,8 +209,8 @@ def fix_one(queue, repos_root, runner=None, git=None):
 
     # Run Tirion against the checkout, capturing stdout/stderr as evidence.
     run_result = runner(command, cwd=str(checkout), timeout=_RUNNER_TIMEOUT)
-    _write_text(evidence_dir / f"{safe_key}-stdout.log", getattr(run_result, "stdout", ""))
-    _write_text(evidence_dir / f"{safe_key}-stderr.log", getattr(run_result, "stderr", ""))
+    _write_text(evidence_dir / f"{safe_key}-stdout.log", getattr(run_result, "stdout", ""), evidence_dir)
+    _write_text(evidence_dir / f"{safe_key}-stderr.log", getattr(run_result, "stderr", ""), evidence_dir)
 
     if getattr(run_result, "returncode", 1) != 0:
         queue.set_status(item.issue_key, "failed")
