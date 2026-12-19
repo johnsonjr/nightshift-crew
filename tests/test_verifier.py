@@ -248,7 +248,9 @@ class TestVerifyOne:
         assert result["issue_key"] == "../../etc/passwd"  # queue identity untouched
 
         names = sorted(p.name for p in evidence_dir.iterdir())
-        assert names == ["verdict------etc-passwd.json"]
+        assert names == ["verdict-------etc-passwd.json"]
+        assert "/" not in names[0]
+        assert ".." not in names[0]
         assert not (tmp_path / "etc").exists()
         verdict = verdict_for(evidence_dir, "../../etc/passwd")
         assert verdict["issue_key"] == "../../etc/passwd"

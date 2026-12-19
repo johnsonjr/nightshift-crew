@@ -102,16 +102,19 @@ class TestBuildCommand:
 class FakeGit:
     """Records invocations; returns canned results keyed by first argv word."""
 
-    def __init__(self, branch_rc=0, diff_rc=0, diff_output="diff --git a/x b/x\n"):
+    def __init__(self, branch_rc=0, diff_rc=0, diff_output="diff --git a/x b/x\n",
+                 main_rc=0):
         self.calls = []
         self.branch_rc = branch_rc
+        self.main_rc = main_rc
         self.diff_rc = diff_rc
         self.diff_output = diff_output
 
     def __call__(self, argv, cwd=None):
         self.calls.append({"argv": list(argv), "cwd": cwd})
         if argv[0] == "checkout":
-            return subprocess.CompletedProcess(argv, self.branch_rc, "", "")
+            rc = self.main_rc if argv[1:] == ["main"] else self.branch_rc
+            return subprocess.CompletedProcess(argv, rc, "", "")
         if argv[0] == "diff":
             return subprocess.CompletedProcess(argv, self.diff_rc, self.diff_output, "")
         return subprocess.CompletedProcess(argv, 1, "", f"unexpected git call: {argv}")
@@ -158,16 +161,33 @@ class TestFixOne:
         assert result["tests_run"] == 1
         assert result["failed"] == 0
         assert result["issue_key"] == "CLICK-1234567890"
-        assert result["branch"] == "crew/CLICK-12"
+        assert result["branch"] == "crew/CLICK-1234567890"
         assert queue.get("CLICK-1234567890").status == "tests_run"
 
-        # Branch created in the checkout dir; runner ran there with a timeout.
+        # Checkout is reset to main first, then the fix branch is created
+        # there; runner ran there with a timeout.
         checkout = str(tmp_path / REPO_PATHS["johnsonjr/click"])
-        assert git.calls[0]["argv"] == ["checkout", "-b", "crew/CLICK-12"]
+        assert git.calls[0]["argv"] == ["checkout", "main"]
         assert git.calls[0]["cwd"] == checkout
+        assert git.calls[1]["argv"] == ["checkout", "-b", "crew/CLICK-1234567890"]
+        assert git.calls[1]["cwd"] == checkout
         assert runner.calls[0]["argv"][0] == "tirion"
         assert runner.calls[0]["cwd"] == checkout
         assert runner.calls[0]["timeout"] == 960
+
+    def test_checkout_main_failure_moves_to_failed(self, queue, tmp_path):
+        queue.enqueue(make_item())
+        runner = FakeRunner()
+        git = FakeGit(main_rc=1)
+        result = fix_one(queue, tmp_path, runner=runner, git=git)
+
+        assert result["claimed"] == 1
+        assert result["tests_run"] == 0
+        assert result["failed"] == 1
+        assert queue.get("CLICK-1234567890").status == "failed"
+        # Only the main checkout was attempted; no branch, no runner.
+        assert git.calls == [{"argv": ["checkout", "main"], "cwd": str(tmp_path / REPO_PATHS["johnsonjr/click"])}]
+        assert runner.calls == []
 
     def test_runner_failure_moves_to_failed(self, queue, tmp_path):
         queue.enqueue(make_item())
@@ -204,8 +224,8 @@ class TestFixOne:
 
         # Each '/' becomes '-', so the branch and filenames can never
         # traverse out of the evidence dir or the crew/ namespace.
-        assert result["branch"] == "crew/------et"
-        assert git.calls[0]["argv"] == ["checkout", "-b", "crew/------et"]
+        assert result["branch"] == "crew/------etc-passwd"
+        assert git.calls[1]["argv"] == ["checkout", "-b", "crew/------etc-passwd"]
 
         evidence = tmp_path / "evidence"
         assert (evidence / "------etc-passwd-stdout.log").read_text() == "OUT"
