@@ -92,6 +92,9 @@ def build_prompt(item) -> str:
             "- Do not commit.",
             "- Do not use web search or any network tool.",
             "- Read files using shell commands such as cat or sed; do not use the read_slice tool.",
+            "- Make the smallest change that resolves the issue.",
+            "- Edit the file directly; do not explore unrelated files.",
+            "- Use only simple shell commands; no command substitution or inline code.",
         ]
     )
     return "\n".join(lines)
@@ -109,7 +112,7 @@ def build_command(item, evidence_path) -> list:
         "--format", "result-json",
         "--prompt-permission-mode", "fail-on-ask",
         "--build-provider-profile", "nvidia-free",
-        "--build-base-model", "qwen/qwen4-35b-a3b",
+        "--build-base-model", "z-ai/glm-5.3-flash",
         "--mode", "build",
         "--timeout", str(_TIRION_TIMEOUT),
     ]
