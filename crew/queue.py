@@ -48,8 +48,32 @@ class QueueItem:
 class WorkQueue:
     """A durable work queue stored in a single SQLite file."""
 
-    def __init__(self, db_path):
-        self.db_path = str(db_path)
+    def __init__(self, db_path, *, allowed_root: Optional[Path] = None):
+        # Reject any literal '..' path component before any filesystem
+        # access or connection happens.
+        if ".." in Path(db_path).parts:
+            raise ValueError(
+                f"refusing to open db {db_path!r}: '..' path component"
+            )
+
+        # Expand ~ on the input path.
+        db_path = str(Path(db_path).expanduser())
+
+        # If no explicit allowed_root, default to ~ / nightshift / evidence.
+        if allowed_root is None:
+            allowed_root = Path.home() / "nightshift" / "evidence"
+        root = Path(allowed_root).resolve()
+
+        # Resolve the db_path and validate it stays inside allowed_root.
+        # This prevents writing outside the evidence directory (mirrors
+        # _write_text containment in fixer.py).
+        resolved = Path(db_path).resolve()
+        if not resolved.is_relative_to(root):
+            raise ValueError(
+                f"refusing to open db {db_path!r} outside {root!r}"
+            )
+
+        self.db_path = str(resolved)
         self._conn = sqlite3.connect(self.db_path)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute(

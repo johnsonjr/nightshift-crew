@@ -13,10 +13,27 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "safet
 _BLOCKER_SEVERITY = "BLOCKER"
 
 
-def load_config(path=None) -> Dict:
+def load_config(path=None, *, allowed_root=None) -> Dict:
     """Load the safety config. Defaults to config/safety.json at the repo root."""
+    if allowed_root is None:
+        allowed_root = Path(__file__).resolve().parent.parent / "config"
+    allowed_root = Path(allowed_root).resolve()
+    # Expand ~ on the path input
     config_path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
-    with open(config_path, "r", encoding="utf-8") as fh:
+    config_path = config_path.expanduser()
+    # Reject literal '..' path components
+    parts = list(config_path.parts)
+    if ".." in parts:
+        raise ValueError(
+            f"refusing to load config with '..' path component: {config_path!r}"
+        )
+    # Resolve the path and validate it is within allowed_root
+    resolved = config_path.resolve()
+    if not resolved.is_relative_to(allowed_root):
+        raise ValueError(
+            f"refusing to load config {config_path!r} outside allowed root {allowed_root!r}"
+        )
+    with open(resolved, "r", encoding="utf-8") as fh:
         return json.load(fh)
 
 
