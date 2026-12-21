@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openQueue } from '../src/reconcile.mjs';
 import { statePaths } from '../src/runner.mjs';
+import { gitExecutable, pythonExecutable } from '../src/tools.mjs';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
 export function fixture(stateDir, mode = 'normal') {
@@ -12,7 +13,7 @@ export function fixture(stateDir, mode = 'normal') {
     stateDir, reposRoot, crewDir: root, config: join(stateDir, 'unused.json'),
     cycles: 1, pollMs: 10, heartbeatMs: 20,
     commandOverride: (role, defaults) => ({
-      command: 'python3', args: [join(root, 'test', 'fixture.py'), role, mode,
+      command: pythonExecutable, args: [join(root, 'test', 'fixture.py'), role, mode,
         join(stateDir, 'effects.jsonl'), ...defaults.args.slice(1)],
     }),
   };
@@ -25,7 +26,7 @@ export function newState(parent = join(root, '.runs')) {
 
 export function seed(stateDir, keys, { inbox = false } = {}) {
   const path = statePaths(stateDir);
-  const db = openQueue(inbox ? path.inbox : path.db);
+  const db = openQueue(inbox ? path.inbox : path.db, stateDir);
   for (const key of keys) {
     db.prepare(`INSERT INTO queue(issue_key,repo,rule,file,line,severity,status,created_at,updated_at)
       VALUES(?,'johnsonjr/click','test:rule','fixture.txt',1,'MINOR','queued',?,?)`).run(key, '2000', '2000');
@@ -36,7 +37,7 @@ export function seed(stateDir, keys, { inbox = false } = {}) {
 export function setupRepo(stateDir) {
   const repo = join(stateDir, 'repos', 'click');
   mkdirSync(repo, { recursive: true });
-  const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+  const git = (...args) => execFileSync(gitExecutable, args, { cwd: repo, stdio: 'ignore' });
   git('init', '-b', 'main');
   writeFileSync(join(repo, 'fixture.txt'), 'baseline\n');
   git('add', 'fixture.txt');

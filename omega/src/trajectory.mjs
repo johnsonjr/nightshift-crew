@@ -63,7 +63,12 @@ export async function evaluate(stateDir) {
   const assertions = checks.map(([name, failures]) => ({
     name, pass: failures.length === 0, violations: failures.map((entry) => typeof entry === 'string' ? entry : entry.issue_key),
   }));
-  const provenance = [...new Set(candidates.map((entry) => entry.reason_code))].sort();
+  const provenance = [...new Set(candidates.map((entry) => entry.reason_code))].sort((a, b) => {
+    const left = String(a);
+    const right = String(b);
+    if (left < right) return -1;
+    return Number(left > right);
+  });
   return {
     pass: records.size > 0 && assertions.every((entry) => entry.pass),
     llmCalls: 0, omegaRuns: records.size, fixerInvocations: starts.length, verifierInvocations: verifications.length,

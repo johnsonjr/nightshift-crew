@@ -9,7 +9,7 @@ Requires Node.js >= 24 (uses built-in `node:sqlite`) and Python 3.
 ```bash
 cd omega
 npm ci
-npm test          # Unit + integration tests (11 tests)
+npm test          # Unit + integration tests (12 tests)
 npm run drill     # Real SIGKILL crash-recovery drill (0 duplicate Fixer/Verifier runs)
 npm run drill:gap # After-Fixer-persist checkpoint-gap crash drill (0 repeats)
 ```

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { candidateIdentity, decide, openQueue, prepareWorkspace } from '../src/reconcile.mjs';
 import { readEvents, runNightshift, statePaths } from '../src/runner.mjs';
-import { fixerTool, reporterTool, watcherTool, verifierTool, spawnCommand } from '../src/tools.mjs';
+import { fixerTool, gitExecutable, pythonExecutable, reporterTool, watcherTool, verifierTool, spawnCommand } from '../src/tools.mjs';
 import { evaluate } from '../src/trajectory.mjs';
 import { checkpoints, openStore } from '../src/workflow.mjs';
 import { fixture, newState, root, seed, setupRepo } from './fixture.mjs';
@@ -18,7 +19,7 @@ const output = (value) => ({ code: 0, stdout: JSON.stringify(value), stderrBytes
 const fixer = (result) => fixerTool({
   cwd: root, db: '/tmp/db name; literal', reposRoot: '/tmp/repos name',
   runner: async ({ command, args, cwd }) => {
-    assert.deepEqual([command, cwd], ['python3', root]);
+    assert.deepEqual([command, cwd], [pythonExecutable, root]);
     assert.deepEqual(args, ['crew/fixer.py','--db','/tmp/db name; literal','--repos-root','/tmp/repos name','--max-items','1']);
     return result;
   },
@@ -49,7 +50,7 @@ test('remaining adapters use exact Python argv and validate handoff identity', a
   ];
   for (const [adapter, expected, response, outcome] of cases) {
     const result = await adapter({ ...options, runner: async ({ command, args, cwd }) => {
-      assert.deepEqual([command, cwd, args], ['python3', root, expected]);
+      assert.deepEqual([command, cwd, args], [pythonExecutable, root, expected]);
       return output(response);
     } });
     assert.equal(result.outcome, outcome);
@@ -59,7 +60,7 @@ test('remaining adapters use exact Python argv and validate handoff identity', a
 
 test('real child timeout and bounded stderr', async () => {
   const result = await spawnCommand({
-    command: 'python3', args: ['-c', 'import sys,time;sys.stderr.write("a"*90000);sys.stderr.flush();time.sleep(10)'],
+    command: pythonExecutable, args: ['-c', 'import sys,time;sys.stderr.write("a"*90000);sys.stderr.flush();time.sleep(10)'],
     cwd: root, timeoutMs: 300,
   });
   assert.equal(result.timedOut, true);
@@ -80,6 +81,29 @@ test('SQLite recovery decision table', () => {
     ...['verified','pr_opened','failed','rejected','merged'].map((status) => [{status},'skip_terminal']),
   ];
   for (const [input, expected] of cases) assert.equal(decide(input), expected);
+});
+
+test('queue validates paths before creating databases', (t) => {
+  const allowed = mkdtempSync(join(tmpdir(), 'omega-queue-'));
+  const outside = mkdtempSync(allowed + '-outside-');
+  t.after(() => {
+    rmSync(allowed, { recursive: true });
+    rmSync(outside, { recursive: true });
+  });
+  const valid = join(allowed, 'nested', 'queue.sqlite');
+  openQueue(valid, allowed).close();
+  assert.ok(existsSync(valid));
+
+  for (const path of [null, '', valid + '\0', allowed + '/nested/../queue.sqlite']) {
+    assert.throws(() => openQueue(path, allowed), /invalid_queue_path/);
+  }
+  const escaped = join(outside, 'queue.sqlite');
+  symlinkSync(outside, join(allowed, 'linked'));
+  symlinkSync(escaped, join(allowed, 'linked.sqlite'));
+  assert.throws(() => openQueue(escaped, allowed), /queue_path_outside_root/);
+  assert.throws(() => openQueue(join(allowed, 'linked', 'new', 'queue.sqlite'), allowed), /queue_path_outside_root/);
+  assert.throws(() => openQueue(join(allowed, 'linked.sqlite'), allowed), /invalid_queue_path/);
+  assert.deepEqual(readdirSync(outside), []);
 });
 
 const effects = (dir) => readEvents(join(dir, 'effects.jsonl'));
@@ -106,7 +130,7 @@ test('genuine Omega checkpoints, consecutive candidates and failed Fixer bypass'
   const result = await evaluate(dir);
   assert.ok(result.pass, JSON.stringify(result));
   assert.deepEqual(await evaluate(dir), result);
-  const db = openQueue(statePaths(dir).db);
+  const db = openQueue(statePaths(dir).db, dir);
   db.exec("UPDATE queue SET status='merged' WHERE issue_key='third'");
   db.close();
   assert.equal((await evaluate(dir)).assertions.find((x) => x.name === 'zero_unverified_merges').pass, false);
@@ -140,7 +164,7 @@ test('provider backoff persists, Reporter runs and claimed failures are never re
   assert.deepEqual(invocations(dir, 'fixer'), ['bad']);
   assert.ok(events(dir).some((event) => event.reason_code === 'backoff_active'));
   assert.equal(effects(dir).filter((entry) => entry.role === 'reporter').length, 2);
-  const db = openQueue(statePaths(dir).db);
+  const db = openQueue(statePaths(dir).db, dir);
   db.exec('UPDATE backoff SET until_ms=0');
   db.close();
   await runNightshift(options);
@@ -171,11 +195,11 @@ test('candidate integrity and recovery of a preserved attempted diff', async () 
   await runNightshift(options);
   seed(dir, ['save']);
   const paths = statePaths(dir);
-  const db = openQueue(paths.db);
+  const db = openQueue(paths.db, dir);
   db.exec("UPDATE queue SET status='attempted' WHERE issue_key='save'");
   const item = db.prepare("SELECT * FROM queue WHERE issue_key='save'").get();
   const workspace = prepareWorkspace({ ...options, item });
-  execFileSync('git', ['checkout','-b','crew/save'], { cwd: workspace.checkout, stdio: 'ignore' });
+  execFileSync(gitExecutable, ['checkout','-b','crew/save'], { cwd: workspace.checkout, stdio: 'ignore' });
   const file = join(workspace.checkout, 'fixture.txt');
   writeFileSync(file, 'candidate save\n');
   const digest = candidateIdentity(item, workspace);
@@ -206,5 +230,5 @@ test('dirty source checkout blocks without spending an attempt', async () => {
 });
 
 test('installed interpreter and workspace repository are usable', () => {
-  assert.match(execFileSync('python3', ['--version'], { encoding: 'utf8' }), /^Python 3\./);
+  assert.match(execFileSync(pythonExecutable, ['--version'], { encoding: 'utf8' }), /^Python 3\./);
 });

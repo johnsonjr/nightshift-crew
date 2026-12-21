@@ -85,7 +85,7 @@ async function runDrill() {
     assert.ok(checkpoint.completedNodeIds.includes('watcher'));
     assert.ok(checkpoint.nextNodeIds.includes('fixer'));
     assert.ok(!checkpoint.completedNodeIds.includes('fixer'));
-    const db = openQueue(statePaths(stateDir).db);
+    const db = openQueue(statePaths(stateDir).db, stateDir);
     const sqliteBefore = db.prepare("SELECT status FROM queue WHERE issue_key='crash'").get().status;
     db.close();
     assert.equal(sqliteBefore, gap ? 'tests_run' : 'attempted');
@@ -128,7 +128,7 @@ async function runDrill() {
     });
     const evaluation = await evaluate(stateDir);
     assert.ok(evaluation.pass, JSON.stringify(evaluation.assertions));
-    const afterDb = openQueue(statePaths(stateDir).db);
+    const afterDb = openQueue(statePaths(stateDir).db, stateDir);
     const sqliteAfter = afterDb.prepare("SELECT status FROM queue WHERE issue_key='crash'").get().status;
     afterDb.close();
     assert.equal(sqliteAfter, gap ? 'verified' : 'failed');

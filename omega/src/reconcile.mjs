@@ -1,15 +1,36 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { signalGroup, validKey } from './tools.mjs';
+import { gitExecutable, signalGroup, validKey } from './tools.mjs';
 
 export const statuses = ['queued', 'attempted', 'tests_run', 'verified', 'pr_opened', 'failed', 'rejected', 'merged'];
 const terminal = new Set(statuses.slice(3));
 const directories = { 'johnsonjr/click': 'click', 'johnsonjr/requests': 'requests' };
 
-export function openQueue(path) {
+function contains(root, target) {
+  return target === root || target.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+export function openQueue(dbPath, allowedRoot = homedir()) {
+  if (typeof dbPath !== 'string' || !dbPath || dbPath.includes('\0') || dbPath.split(/[\\/]/).includes('..')) {
+    throw new Error('invalid_queue_path');
+  }
+  const root = resolve(allowedRoot);
+  const target = resolve(dbPath);
+  if (!contains(root, target) || target === root) throw new Error('queue_path_outside_root');
+
+  const realRoot = realpathSync(root);
+  let parent = dirname(target);
+  while (!lstatSync(parent, { throwIfNoEntry: false })) parent = dirname(parent);
+  const realParent = realpathSync(parent);
+  if (!contains(realRoot, realParent)) throw new Error('queue_path_outside_root');
+  const path = resolve(realParent, relative(parent, target));
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (entry && !entry.isFile()) throw new Error('invalid_queue_path');
+
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   db.exec(`
@@ -57,7 +78,7 @@ export function transaction(db, fn) {
 }
 
 function git(cwd, args) {
-  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', cwd, ...args], {
+  const result = spawnSync(gitExecutable, ['-c', 'core.hooksPath=/dev/null', '-C', cwd, ...args], {
     encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
     env: {
       PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_GLOBAL: '/dev/null',

@@ -1,4 +1,10 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+
+export const gitExecutable = ['/usr/bin/git', '/opt/homebrew/bin/git', '/usr/local/bin/git']
+  .find((path) => existsSync(path)) ?? '/usr/bin/git';
+export const pythonExecutable = ['/usr/bin/python3', '/opt/homebrew/bin/python3', '/usr/local/bin/python3']
+  .find((path) => existsSync(path)) ?? '/usr/bin/python3';
 
 const LIMIT = 64 * 1024;
 const timeouts = { watcher: 120_000, fixer: 960_000, verifier: 1860_000, reporter: 60_000 };
@@ -83,7 +89,7 @@ function parseFixer(data) {
 
 async function invoke(role, args, options, parse) {
   const { cwd, env, onSpawn, commandOverride, runner = spawnCommand } = options;
-  const defaults = { command: 'python3', args: ['crew/' + role + '.py', ...args] };
+  const defaults = { command: pythonExecutable, args: ['crew/' + role + '.py', ...args] };
   const command = commandOverride?.(role, defaults) ?? defaults;
   const result = await runner({
     ...command, cwd, env, timeoutMs: options.timeoutMs ?? timeouts[role], onSpawn,

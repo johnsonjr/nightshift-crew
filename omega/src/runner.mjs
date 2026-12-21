@@ -76,10 +76,13 @@ function readBounded(path, limit) {
 function providerReason(space, issue) {
   for (const stream of ['stderr', 'stdout']) {
     const text = readBounded(join(space.root, 'evidence', issue + '-' + stream + '.log'), 256 * 1024);
-    if (text && /rate.limit|too many requests|\b(?:HTTP|status(?: code)?)\s*:?\s*429\b/i.test(text)) {
+    if (!text) continue;
+    // Bound the whitespace around status codes while preserving literal spaces in phrases.
+    const statusText = text.replaceAll(/\s+/g, (space) => space === ' ' ? ' ' : '\t');
+    if (/rate.limit|too many requests/i.test(text) || /\b(?:HTTP|status(?: code)?)\s?:?\s?429\b/i.test(statusText)) {
       return 'provider_rate_limit';
     }
-    if (text && /provider (?:unavailable|error|failure)|(?:HTTP|status(?: code)?)\s*:?\s*50[234]\b/i.test(text)) {
+    if (/provider (?:unavailable|error|failure)/i.test(text) || /(?:HTTP|status(?: code)?)\s?:?\s?50[234]\b/i.test(statusText)) {
       return 'provider_failure';
     }
   }
@@ -150,8 +153,8 @@ export async function runNightshift(options) {
   const { pollMs = 300_000, heartbeatMs = 60_000, cycles = Infinity } = options;
   if (![pollMs, heartbeatMs].every((ms) => Number.isInteger(ms) && ms > 0 && ms <= 2 ** 31 - 1) ||
       !(cycles === Infinity || Number.isSafeInteger(cycles) && cycles > 0)) throw new Error('invalid_cadence');
-  const db = openQueue(paths.db);
-  const inbox = openQueue(paths.inbox);
+  const db = openQueue(paths.db, stateDir);
+  const inbox = openQueue(paths.inbox, stateDir);
   const store = openStore(paths.store);
   const runId = options.runId ?? randomUUID();
   if (!validKey(runId)) throw new Error('invalid_run_id');
