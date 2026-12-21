@@ -1,0 +1,18 @@
+{
+  "name": "nightshift-omega",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@future-agi/omega": "1.4.2",
+    "@future-agi/omega-core": "1.4.2",
+    "@future-agi/omega-memory": "1.4.2",
+    "@future-agi/omega-sdk": "1.4.2"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node src/runner.mjs",
+    "eval": "node src/trajectory.mjs",
+    "drill": "node scripts/drill.mjs",
+    "drill:gap": "node scripts/drill.mjs --case after-fixer-persist"
+  }
+}
