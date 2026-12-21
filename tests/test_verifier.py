@@ -24,7 +24,7 @@ from crew.verifier import (
 
 @pytest.fixture
 def queue(tmp_path):
-    q = WorkQueue(tmp_path / "queue.db")
+    q = WorkQueue(tmp_path / "queue.db", allowed_root=tmp_path)
     yield q
     q.close()
 
@@ -95,16 +95,17 @@ class FakeGit:
 class FakeRunner:
     """Records invocations and returns a canned pytest summary."""
 
-    def __init__(self, returncode=0, passed=None, stdout=None):
+    def __init__(self, returncode=0, passed=None, stdout=None, stderr=""):
         self.calls = []
         self.returncode = returncode
         if stdout is None and passed is not None:
             stdout = f"===== {passed} passed in 42.0s =====\n"
         self.stdout = stdout if stdout is not None else ""
+        self.stderr = stderr
 
     def __call__(self, argv, cwd=None, timeout=None):
         self.calls.append({"argv": list(argv), "cwd": cwd, "timeout": timeout})
-        return subprocess.CompletedProcess(argv, self.returncode, self.stdout, "")
+        return subprocess.CompletedProcess(argv, self.returncode, self.stdout, self.stderr)
 
 
 class TestConstants:
@@ -123,12 +124,39 @@ class TestConstants:
         assert set(REPO_PATHS) == set(TEST_COMMANDS) == set(BASELINES)
 
 
-class TestParsePassedCount:
-    def test_parses_summary_line(self):
-        assert parse_passed_count("===== 2681 passed in 42.0s =====\n") == 2681
-
-    def test_returns_none_without_summary(self):
-        assert parse_passed_count("no tests ran in 0.01s\n") is None
+@pytest.mark.parametrize(("output", "passed"), [
+    ("===== 2681 passed in 42.0s =====\n", 2681),
+    ("2681 passed, 25 skipped, 1 xfailed in 3.04s\n \t\n", 2681),
+    ("==== 619 passed, 4 warnings in 0.98s =====", 619),
+    ("===== 10 passed in 62.10s (0:01:02) =====", 10),
+    ("1 failed, 20 passed in 1s", 20),
+    ("0 passed in 0.01s", 0),
+    ("1 subtests passed, 2 passed, 1 rerun in 5s (9999:59:59)", 2),
+    ("==== 5 passed in 1.0s ====\nextra line\n", None),
+    ("5 passed, 1 bananas in 1.0s", None),
+    ("9" * 5000 + " passed in 1.0s\n", None),
+    ("some random output\n", None),
+    ("no tests ran in 0.01s\n", None),
+    ("1 subtests passed, 1 skipped in 1s", None),
+    ("0 passed, 1 passed in 1s", None),
+    ("===== 1 passed in 1s", None),
+    ("1 passed in 1s =====", None),
+    ("1 passed", None),
+    ("1 passed in ", None),
+    ("１ passed in 1s", None),
+    ("1 passed in １s", None),
+    ("1 passed in 1.s", None),
+    ("1 passed in .1s", None),
+    ("1 passed in 1234567890s", None),
+    ("1 passed in 1.1234567890s", None),
+    ("1 passed in 1s (0:60:00)", None),
+    ("1 passed in 1s (0:00:60)", None),
+    ("1 passed in 1s (00000:00:00)", None),
+    ("1 passed in 1s (0:0:00)", None),
+    ("1 passed in 1s (0:00:０0)", None),
+])
+def test_parse_passed_count(output, passed):
+    assert parse_passed_count(output) == passed
 
 
 class TestVerifyOne:
@@ -180,6 +208,19 @@ class TestVerifyOne:
         assert verdict["baseline"] == 2681
         assert all(ok is True for ok in verdict["checks"].values())
         assert verdict["last_output_lines"]
+
+    @pytest.mark.parametrize(("stdout", "expected"), [
+        ("no summary", 2681),
+        ("0 passed in 1s", 0),
+    ])
+    def test_stderr_fallback_only_when_stdout_has_no_count(
+        self, queue, tmp_path, evidence_dir, stdout, expected
+    ):
+        item = enqueue_with_status(queue, make_item(), status="tests_run")
+        runner = FakeRunner(stdout=stdout, stderr="2681 passed in 1s")
+        result = verify_one(queue, item.issue_key, tmp_path, runner=runner, git=FakeGit())
+        assert verdict_for(evidence_dir, item.issue_key)["passed"] == expected
+        assert result["verified"] == int(expected == 2681)
 
     def test_extra_changed_file_fails(self, queue, tmp_path, evidence_dir):
         enqueue_with_status(queue, make_item(), status="tests_run")

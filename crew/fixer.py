@@ -1,9 +1,8 @@
 """Fixer: claim queued SonarQube issues and drive Tirion to fix them.
 
 Only the Python standard library is used. Persistence goes through
-``crew.queue.WorkQueue``. For each claimed item the fixer marks it
-``attempted`` *before* doing any work (so a crash leaves a visible
-attempted item instead of a silent repeat), creates a
+``crew.queue.WorkQueue``. After a clean-checkout preflight, the fixer
+marks the item ``attempted`` so a crash leaves a visible attempt, creates a
 ``crew/<issue-key>`` branch in the target checkout, runs Tirion
 via an injectable runner callable and inspects the resulting ``git diff``.
 The fixer never merges, never pushes and never forces anything.
@@ -125,9 +124,16 @@ def _default_runner(argv, cwd=None, timeout=None):
 
 def _default_git(argv, cwd=None):
     """Default git callable: runs git with the given argument list."""
-    return subprocess.run(
-        ["git"] + list(argv), cwd=cwd, timeout=_GIT_TIMEOUT, capture_output=True, text=True
-    )
+    command = [
+        "git", "-c", "status.showUntrackedFiles=all", "-c", "diff.renames=false",
+        *argv,
+    ]
+    try:
+        return subprocess.run(
+            command, cwd=cwd, timeout=_GIT_TIMEOUT, capture_output=True, text=True
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(command, 1, "", str(exc))
 
 
 def _write_text(path: Path, content, base_dir: Path) -> None:
@@ -152,24 +158,36 @@ def _write_text(path: Path, content, base_dir: Path) -> None:
     resolved.write_text(content, encoding="utf-8")
 
 
+def _scope_failure(git, checkout, expected_file):
+    """Return the reason a working-tree change cannot proceed to verification."""
+    diff, names, staged, status = (
+        git(args, cwd=checkout)
+        for args in (
+            ["diff"],
+            ["diff", "--name-only"],
+            ["diff", "--cached", "--name-only"],
+            ["status", "--porcelain"],
+        )
+    )
+    if any(result.returncode != 0 for result in (diff, names, staged, status)):
+        return "git_scope_error"
+    if not diff.stdout.strip():
+        return "empty_diff"
+    # Porcelain's first column reports index changes and is '?' for untracked paths.
+    if staged.stdout or any(
+        line and line[0] != " " for line in status.stdout.splitlines()
+    ):
+        return "out_of_scope"
+    if set(names.stdout.splitlines()) != {expected_file}:
+        return "out_of_scope"
+    return None
+
+
 def fix_one(queue, repos_root, runner=None, git=None):
-    """Claim one queued item and drive Tirion to fix it.
+    """Check the checkout, claim one item and run Tirion on its fix branch.
 
-    ``queue`` is a :class:`crew.queue.WorkQueue`, ``repos_root`` the root
-    directory containing the checkouts named in ``REPO_PATHS``. ``runner``
-    and ``git`` are injectable callables (defaulting to subprocess-based
-    implementations) so tests can run without real Tirion or git.
-
-    The item is marked ``attempted`` before anything runs, then the
-    checkout is moved to ``main`` (so fixes never stack on a previous crew
-    branch) and a ``crew/<full sanitized issue_key>`` branch is created in
-    it (only ``[A-Za-z0-9_-]`` survive into branch names and evidence
-    filenames). If the ``main`` checkout fails the item is marked
-    ``failed`` and nothing else runs. On runner exit 0 with a non-empty ``git diff`` the item
-    moves to ``tests_run``; on non-zero exit or an empty diff it moves to
-    ``failed``. Returns summary counts (plus ``issue_key`` and ``branch``
-    when something was claimed); ``{'claimed': 0}`` when the queue is
-    empty. Never merges, never pushes, never forces.
+    A nonempty, single-file working-tree diff can advance to verification
+    after a successful run, a nonzero exit or a timeout.
     """
     if runner is None:
         runner = _default_runner
@@ -180,68 +198,71 @@ def fix_one(queue, repos_root, runner=None, git=None):
     if item is None:
         return {"claimed": 0}
 
-    # Mark attempted BEFORE doing anything else: if we crash here the item
-    # stays visibly attempted and is never silently retried.
-    queue.set_status(item.issue_key, "attempted")
-
-    result = {
-        "claimed": 1,
-        "tests_run": 0,
-        "failed": 0,
-        "issue_key": item.issue_key,
-        "branch": None,
-    }
-
     dir_name = REPO_PATHS.get(item.repo)
-    if dir_name is None:
-        queue.set_status(item.issue_key, "failed")
-        result["failed"] = 1
-        return result
+    checkout = str(Path(repos_root) / dir_name) if dir_name is not None else None
+    if checkout is not None:
+        preflight = git(["status", "--porcelain"], cwd=checkout)
+        if preflight.returncode != 0 or preflight.stdout.strip():
+            return {
+                "claimed": 0,
+                "tests_run": 0,
+                "failed": 0,
+                "blocked": 1,
+                "issue_key": item.issue_key,
+                "reason": "git_preflight_error" if preflight.returncode else "dirty_checkout",
+            }
 
-    checkout = Path(repos_root) / dir_name
+    queue.set_status(item.issue_key, "attempted")
+    branch = None
+
+    def finish(status, reason, rescued=False):
+        queue.set_status(item.issue_key, status)
+        return {
+            "claimed": 1,
+            "tests_run": int(status == "tests_run"),
+            "failed": int(status == "failed"),
+            "issue_key": item.issue_key,
+            "branch": branch,
+            "status": status,
+            "rescued": rescued,
+            "reason": reason,
+        }
+
+    if checkout is None:
+        return finish("failed", "unknown_repo")
+
     safe_key = _safe_key_fragment(item.issue_key)
     branch = f"crew/{safe_key}"
-    result["branch"] = branch
+
+    if git(["checkout", "main"], cwd=checkout).returncode != 0:
+        return finish("failed", "checkout_main_error")
+    if git(["checkout", "-b", branch], cwd=checkout).returncode != 0:
+        return finish("failed", "checkout_branch_error")
 
     evidence_dir = Path(repos_root) / "evidence"
-    evidence_path = evidence_dir / f"{safe_key}-run.log"
-    command = build_command(item, evidence_path)
+    command = build_command(item, evidence_dir / f"{safe_key}-run.log")
+    timed_out = False
+    try:
+        run_result = runner(command, cwd=checkout, timeout=_RUNNER_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        run_ok = False
+        timed_out = True
+        stdout, stderr = exc.stdout, exc.stderr
+    else:
+        run_ok = getattr(run_result, "returncode", 1) == 0
+        stdout = getattr(run_result, "stdout", "")
+        stderr = getattr(run_result, "stderr", "")
 
-    # Start from main so fixes never stack on a previous crew branch.
-    main_result = git(["checkout", "main"], cwd=str(checkout))
-    if getattr(main_result, "returncode", 1) != 0:
-        queue.set_status(item.issue_key, "failed")
-        result["failed"] = 1
-        return result
+    _write_text(evidence_dir / f"{safe_key}-stdout.log", stdout, evidence_dir)
+    _write_text(evidence_dir / f"{safe_key}-stderr.log", stderr, evidence_dir)
 
-    # Create the fix branch in the target checkout.
-    branch_result = git(["checkout", "-b", branch], cwd=str(checkout))
-    if getattr(branch_result, "returncode", 1) != 0:
-        queue.set_status(item.issue_key, "failed")
-        result["failed"] = 1
-        return result
-
-    # Run Tirion against the checkout, capturing stdout/stderr as evidence.
-    run_result = runner(command, cwd=str(checkout), timeout=_RUNNER_TIMEOUT)
-    _write_text(evidence_dir / f"{safe_key}-stdout.log", getattr(run_result, "stdout", ""), evidence_dir)
-    _write_text(evidence_dir / f"{safe_key}-stderr.log", getattr(run_result, "stderr", ""), evidence_dir)
-
-    if getattr(run_result, "returncode", 1) != 0:
-        queue.set_status(item.issue_key, "failed")
-        result["failed"] = 1
-        return result
-
-    # A successful run still has to have changed something.
-    diff_result = git(["diff"], cwd=str(checkout))
-    diff_output = getattr(diff_result, "stdout", "") or ""
-    if getattr(diff_result, "returncode", 1) != 0 or not diff_output.strip():
-        queue.set_status(item.issue_key, "failed")
-        result["failed"] = 1
-        return result
-
-    queue.set_status(item.issue_key, "tests_run")
-    result["tests_run"] = 1
-    return result
+    failure = _scope_failure(git, checkout, _get(item, "file"))
+    if failure is not None:
+        return finish("failed", failure)
+    if run_ok:
+        return finish("tests_run", "success")
+    reason = "runner_timeout" if timed_out else "runner_exit_nonzero"
+    return finish("tests_run", reason, rescued=True)
 
 
 def main():
@@ -261,14 +282,21 @@ def main():
 
     queue = WorkQueue(args.db)
     totals = {"claimed": 0, "tests_run": 0, "failed": 0}
+    items = []
     try:
         for _ in range(args.max_items):
             result = fix_one(queue, args.repos_root)
+            if not result["claimed"]:
+                break
             for key in totals:
-                totals[key] += result.get(key, 0)
+                totals[key] += result[key]
+            items.append({
+                key: result[key]
+                for key in ("issue_key", "branch", "status", "rescued", "reason")
+            })
     finally:
         queue.close()
-    print(json.dumps(totals))
+    print(json.dumps({**totals, "items": items}))
 
 
 if __name__ == "__main__":

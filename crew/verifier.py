@@ -13,7 +13,6 @@ never pushes, never commits and never forces anything.
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -51,9 +50,6 @@ _GIT_TIMEOUT = 60
 #: fails the ``no_suppression`` check (matched case-insensitively).
 _SUPPRESSION_MARKERS = ("nosonar", "noqa", "type: ignore")
 
-#: Matches the passed count on a pytest summary line, e.g.
-#: ``===== 2681 passed in 42.0s =====`` or ``2681 passed in 42.0s``.
-_PASSED_RE = re.compile(r"(\d+)\s+passed")
 
 
 def _as_text(value) -> str:
@@ -65,14 +61,69 @@ def _as_text(value) -> str:
     return str(value)
 
 
-def parse_passed_count(output: str):
-    """Return the passed count from a pytest summary line, or None.
+_OUTCOMES = {
+    "passed", "failed", "skipped", "xfailed", "xpassed", "error", "errors",
+    "warning", "warnings", "deselected", "rerun", "subtests passed",
+    "subtests failed", "subtests skipped", "subtests xfailed", "subtests xpassed",
+}
 
-    Searches for the first ``<int> passed`` occurrence; a run with no
-    such line (collection error, "no tests ran", ...) yields None.
-    """
-    match = _PASSED_RE.search(output or "")
-    return int(match.group(1)) if match else None
+
+def _ascii_digits(token: str, minimum: int, maximum: int) -> bool:
+    return minimum <= len(token) <= maximum and token.isascii() and token.isdigit()
+
+
+def _valid_duration(duration: str) -> bool:
+    if duration.endswith(")"):
+        duration, separator, clock = duration[:-1].rpartition(" (")
+        fields = clock.split(":")
+        if not separator or len(fields) != 3:
+            return False
+        hours, minutes, seconds = fields
+        if not (
+            _ascii_digits(hours, 1, 4)
+            and _ascii_digits(minutes, 2, 2) and minutes <= "59"
+            and _ascii_digits(seconds, 2, 2) and seconds <= "59"
+        ):
+            return False
+
+    if not duration.endswith("s"):
+        return False
+    whole, dot, fraction = duration[:-1].partition(".")
+    return _ascii_digits(whole, 1, 9) and (
+        not dot or _ascii_digits(fraction, 1, 9)
+    )
+
+
+def parse_passed_count(output: str):
+    """Return the passed count from the last nonblank pytest output line."""
+    for raw_line in reversed(output.splitlines()):
+        line = raw_line.strip()
+        if line:
+            break
+    else:
+        return None
+
+    if line.startswith("=") != line.endswith("="):
+        return None
+    line = line.strip("=").strip()
+
+    body, separator, duration = line.rpartition(" in ")
+    if not separator or not body or not _valid_duration(duration):
+        return None
+
+    passed = None
+    for part in body.split(","):
+        words = part.split()
+        if not 2 <= len(words) <= 3 or not _ascii_digits(words[0], 1, 9):
+            return None
+        outcome = " ".join(words[1:])
+        if outcome not in _OUTCOMES:
+            return None
+        if outcome == "passed":
+            if passed is not None:
+                return None
+            passed = int(words[0])
+    return passed
 
 
 def _default_runner(argv, cwd=None, timeout=None):
@@ -155,7 +206,9 @@ def verify_one(queue, issue_key, repos_root, runner=None, git=None):
     exit_code = getattr(run_result, "returncode", 1)
     stdout = _as_text(getattr(run_result, "stdout", ""))
     stderr = _as_text(getattr(run_result, "stderr", ""))
-    passed = parse_passed_count(stdout) or parse_passed_count(stderr)
+    passed = parse_passed_count(stdout)
+    if passed is None:
+        passed = parse_passed_count(stderr)
     baseline = BASELINES[repo]
     checks["tests_pass"] = (
         exit_code == 0 and passed is not None and passed >= baseline

@@ -13,7 +13,7 @@ from crew.queue import STATUSES, QueueItem, WorkQueue
 
 @pytest.fixture
 def queue(tmp_path):
-    q = WorkQueue(tmp_path / "queue.db")
+    q = WorkQueue(tmp_path / "queue.db", allowed_root=tmp_path)
     yield q
     q.close()
 
@@ -144,11 +144,11 @@ class TestCountsByStatus:
 
     def test_persistence_across_instances(self, tmp_path):
         db_path = tmp_path / "queue.db"
-        q1 = WorkQueue(db_path)
+        q1 = WorkQueue(db_path, allowed_root=tmp_path)
         q1.enqueue(make_item("CLICK-1"))
         q1.close()
 
-        q2 = WorkQueue(db_path)
+        q2 = WorkQueue(db_path, allowed_root=tmp_path)
         try:
             assert q2.get("CLICK-1") is not None
             assert q2.counts_by_status()["queued"] == 1
@@ -190,11 +190,11 @@ class TestMessage:
 
     def test_message_persists_across_instances(self, tmp_path):
         db_path = tmp_path / "queue.db"
-        q1 = WorkQueue(db_path)
+        q1 = WorkQueue(db_path, allowed_root=tmp_path)
         q1.enqueue(make_item("CLICK-1", message="Persist me"))
         q1.close()
 
-        q2 = WorkQueue(db_path)
+        q2 = WorkQueue(db_path, allowed_root=tmp_path)
         try:
             assert q2.get("CLICK-1").message == "Persist me"
         finally:
@@ -237,7 +237,7 @@ class TestLegacyMigration:
         db_path = tmp_path / "legacy.db"
         self._make_legacy_db(db_path)
 
-        queue = WorkQueue(db_path)
+        queue = WorkQueue(db_path, allowed_root=tmp_path)
         try:
             # The column was added; old rows read back with the default.
             assert queue.get("CLICK-1").message == ""
@@ -251,7 +251,7 @@ class TestLegacyMigration:
         db_path = tmp_path / "legacy.db"
         self._make_legacy_db(db_path)
 
-        queue = WorkQueue(db_path)
+        queue = WorkQueue(db_path, allowed_root=tmp_path)
         try:
             item = queue.next_queued()
             assert item is not None
@@ -262,7 +262,48 @@ class TestLegacyMigration:
 
     def test_reopening_migrated_db_does_not_realter(self, tmp_path):
         db_path = tmp_path / "queue.db"
-        q1 = WorkQueue(db_path)
+        q1 = WorkQueue(db_path, allowed_root=tmp_path)
         q1.close()
-        q2 = WorkQueue(db_path)  # must not raise; column already present
+        q2 = WorkQueue(db_path, allowed_root=tmp_path)  # must not raise; column already present
         q2.close()
+
+
+class TestAllowedRoot:
+    """Tests that WorkQueue validates paths are within allowed_root."""
+
+    def test_disallows_dotdot_path(self, tmp_path):
+        """A '..' path component should raise ValueError."""
+        bad_db = tmp_path / ".." / "queue.db"
+        with pytest.raises(ValueError, match="refusing to open db"):
+            WorkQueue(str(bad_db), allowed_root=tmp_path)
+
+    def test_disallows_absolute_out_of_root_path(self, tmp_path):
+        """An absolute path outside allowed_root should raise ValueError."""
+        # Create a path that resolves outside tmp_path
+        out_of_root = Path("/tmp") / "queue.db"
+        with pytest.raises(ValueError, match="refusing to open db"):
+            WorkQueue(str(out_of_root), allowed_root=tmp_path)
+
+    def test_disallows_symlink_to_out_of_root(self, tmp_path, monkeypatch):
+        """An in-root symlink to an out-of-root path should raise ValueError."""
+        # Create a symlink inside tmp_path pointing outside
+        out_of_root = Path("/tmp") / "queue.db"
+        symlink_path = tmp_path / "queuedb.db"
+
+        # Create the target outside tmp_path if it doesn't exist
+        out_of_root.parent.mkdir(parents=True, exist_ok=True)
+
+        # Create symlink
+        if symlink_path.exists() or symlink_path.is_symlink():
+            symlink_path.unlink()
+        symlink_path.symlink_to(out_of_root)
+
+        with pytest.raises(ValueError, match="refusing to open db"):
+            WorkQueue(str(symlink_path), allowed_root=tmp_path)
+
+    def test_allows_contained_path(self, tmp_path):
+        """A path within allowed_root should work fine."""
+        good_db = tmp_path / "queue.db"
+        q = WorkQueue(str(good_db), allowed_root=tmp_path)
+        q.close()
+        assert good_db.exists()

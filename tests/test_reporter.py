@@ -24,7 +24,7 @@ GENERATED_AT = "2026-01-01T00:00:00+00:00"
 
 @pytest.fixture
 def queue(tmp_path):
-    q = WorkQueue(tmp_path / "queue.db")
+    q = WorkQueue(tmp_path / "queue.db", allowed_root=tmp_path)
     yield q
     q.close()
 

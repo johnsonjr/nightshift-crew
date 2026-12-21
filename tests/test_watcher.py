@@ -19,7 +19,7 @@ CONFIG = {
 
 @pytest.fixture
 def queue(tmp_path):
-    q = WorkQueue(tmp_path / "queue.db")
+    q = WorkQueue(tmp_path / "queue.db", allowed_root=tmp_path)
     yield q
     q.close()
 
