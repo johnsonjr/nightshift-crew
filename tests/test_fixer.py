@@ -1,4 +1,4 @@
-"""Tests for the Fixer (no network, no real tirion, no real git)."""
+"""Tests for the Fixer (no network, no real agent CLI, no real git)."""
 
 import json
 import subprocess
@@ -199,9 +199,9 @@ class TestFixOne:
         assert git.calls[0]["cwd"] == checkout
         assert git.calls[2]["argv"] == ["checkout", "-b", "crew/CLICK-1234567890"]
         assert all(call["cwd"] == checkout for call in git.calls)
-        assert runner.calls[0]["argv"][0] == "tirion"
+        assert runner.calls[0]["argv"][0] == fixer._OPENCODE_BIN
         assert runner.calls[0]["cwd"] == checkout
-        assert runner.calls[0]["timeout"] == 960
+        assert runner.calls[0]["timeout"] == fixer._AGENT_TIMEOUT
 
     @pytest.mark.parametrize(("preflight", "reason"), [
         ((0, " M src/app.py\n"), "dirty_checkout"),
@@ -284,7 +284,7 @@ class TestFixOne:
         queue.enqueue(item)
         git = FakeGit()
         result = fix_one(queue, tmp_path, runner=FakeRunner(returncode=returncode), git=git)
-        assert result == {
+        assert {k: v for k, v in result.items() if k not in _PROVENANCE_KEYS} == {
             "claimed": 1,
             "tests_run": 1,
             "failed": 0,
@@ -349,8 +349,8 @@ class TestFixOne:
         assert result["status"] == queue.get(item.issue_key).status == status
         assert result["reason"] == reason
         assert result["rescued"] is rescued
-        assert (tmp_path / "evidence" / f"{item.issue_key}-stdout.log").read_text() == "partial stdout"
-        assert (tmp_path / "evidence" / f"{item.issue_key}-stderr.log").read_text() == "partial stderr"
+        assert "partial stdout" in (tmp_path / "evidence" / f"{item.issue_key}-stdout.log").read_text()
+        assert "partial stderr" in (tmp_path / "evidence" / f"{item.issue_key}-stderr.log").read_text()
 
 
 @pytest.mark.parametrize(("scenario", "returncode", "status", "rescued", "reason"), [
@@ -388,7 +388,9 @@ def test_main_reports_claimed_items(
         "rescued": rescued,
         "reason": reason,
     }]
-    assert json.loads(capsys.readouterr().out) == {
+    out = json.loads(capsys.readouterr().out)
+    out["items"] = [{k: v for k, v in i.items() if k not in _PROVENANCE_KEYS} for i in out["items"]]
+    assert out == {
         "claimed": len(items),
         "tests_run": int(status == "tests_run"),
         "failed": int(status == "failed"),
@@ -398,3 +400,232 @@ def test_main_reports_claimed_items(
         assert queue.get(item.issue_key).status == "queued"
         assert runner.calls == []
         assert [call["argv"] for call in git.calls] == [["status", "--porcelain"]]
+
+
+_PROVENANCE_KEYS = ("backend", "model", "fallback_used", "paid_cap_usd", "exit_code", "attempts")
+
+
+
+
+class ChainGit(FakeGit):
+    """FakeGit whose diff stays empty until a backend records a change."""
+
+    def __init__(self, ready_after=None, **kwargs):
+        super().__init__(**kwargs)
+        self.ready_after = ready_after
+        self.seen = []
+
+    def __call__(self, argv, cwd=None):
+        result = super().__call__(argv, cwd=cwd)
+        if argv == ["diff"] and self.ready_after not in self.seen:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return result
+
+
+def _backend_of(argv):
+    if argv[0] == fixer._CODEX_BIN:
+        return "codex"
+    if argv[argv.index("-m") + 1].startswith("openrouter/"):
+        return "openrouter"
+    return "opencode"
+
+
+class ChainRunner:
+    """Runner whose outcome depends on which backend argv it receives."""
+
+    def __init__(self, git, outcomes):
+        self.git = git
+        self.outcomes = outcomes
+        self.calls = []
+
+    def __call__(self, argv, cwd=None, timeout=None):
+        backend = _backend_of(argv)
+        self.calls.append({"backend": backend, "argv": list(argv), "cwd": cwd, "timeout": timeout})
+        outcome = self.outcomes[backend]
+        if outcome == "diff":
+            self.git.seen.append(backend)
+            return subprocess.CompletedProcess(argv, 0, backend + " out", "")
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(argv, timeout, output=b"partial", stderr=b"")
+        return subprocess.CompletedProcess(argv, outcome, backend + " out", "")
+
+
+@pytest.fixture(autouse=True)
+def _chain_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("NIGHTSHIFT_FIXER_BACKEND", raising=False)
+    monkeypatch.delenv("NIGHTSHIFT_OPENROUTER_MODEL", raising=False)
+    monkeypatch.delenv("NIGHTSHIFT_PAID_CAP_USD", raising=False)
+    monkeypatch.delenv("NIGHTSHIFT_PAID_RESERVE_USD", raising=False)
+    monkeypatch.setenv("NIGHTSHIFT_PAID_LEDGER", str(tmp_path / "paid-ledger.json"))
+
+
+def _ledger_spent(tmp_path):
+    ledger = tmp_path / "paid-ledger.json"
+    return json.loads(ledger.read_text())["spent_usd"] if ledger.exists() else 0.0
+
+
+def _run_chain_case(queue, tmp_path, outcomes, ready_after):
+    item = make_item()
+    queue.enqueue(item)
+    git = ChainGit(ready_after=ready_after)
+    runner = ChainRunner(git, outcomes)
+    result = fix_one(queue, tmp_path, runner=runner, git=git)
+    return item, runner, result
+
+
+class TestBackendChain:
+    def test_default_backend_is_chain(self):
+        assert fixer.selected_backend({}) == "opencode-codex"
+        assert fixer.selected_backend({"NIGHTSHIFT_FIXER_BACKEND": "tirion"}) == "tirion"
+
+    def test_opencode_success_skips_fallbacks(self, queue, tmp_path):
+        item, runner, result = _run_chain_case(
+            queue, tmp_path, {"opencode": "diff", "codex": "diff"}, "opencode"
+        )
+        assert item.issue_key == "CLICK-1234567890"
+        assert [call["backend"] for call in runner.calls] == ["opencode"]
+        assert runner.calls[0]["argv"][:6] == [
+            fixer._OPENCODE_BIN, "run", "--standalone", "--auto", "-m",
+            "opencode/deepseek-v4.1-flash-free",
+        ]
+        assert "--dir" not in runner.calls[0]["argv"]
+        assert result["status"] == "tests_run"
+        assert result["reason"] == "success"
+        assert result["backend"] == "opencode"
+        assert result["model"] == "opencode/deepseek-v4.1-flash-free"
+        assert result["fallback_used"] is False
+        assert result["exit_code"] == 0
+        assert [a["backend"] for a in result["attempts"]] == ["opencode"]
+        assert result["paid_cap_usd"] == 9.0
+        assert _ledger_spent(tmp_path) == 0.0
+        assert queue.get(item.issue_key).status == "tests_run"
+
+    @pytest.mark.parametrize("opencode_outcome", [1, "timeout", 0])
+    def test_codex_fallback_succeeds(self, queue, tmp_path, opencode_outcome):
+        item, runner, result = _run_chain_case(
+            queue, tmp_path, {"opencode": opencode_outcome, "codex": "diff"}, "codex"
+        )
+        assert item.issue_key == "CLICK-1234567890"
+        assert [call["backend"] for call in runner.calls] == ["opencode", "codex"]
+        codex_argv = runner.calls[1]["argv"]
+        assert codex_argv[:3] == [fixer._CODEX_BIN, "exec", "-m"]
+        assert "gpt-6.2-sol" in codex_argv
+        assert "workspace-write" in codex_argv
+        assert all(call["cwd"] == str(tmp_path / "click") for call in runner.calls)
+        assert all(call["timeout"] == 180 for call in runner.calls)
+        assert result["status"] == "tests_run"
+        assert result["backend"] == "codex"
+        assert result["model"] == "gpt-6.2-sol"
+        assert result["fallback_used"] is True
+        assert result["attempts"][0]["scope"] == "empty_diff"
+        assert result["attempts"][1]["scope"] == "ok"
+        assert queue.get(item.issue_key).status == "tests_run"
+
+    def test_openrouter_paid_fallback_succeeds_and_reserves(self, queue, tmp_path):
+        item, runner, result = _run_chain_case(
+            queue, tmp_path,
+            {"opencode": 1, "codex": 1, "openrouter": "diff"},
+            "openrouter",
+        )
+        assert item.issue_key == "CLICK-1234567890"
+        assert [call["backend"] for call in runner.calls] == ["opencode", "codex", "openrouter"]
+        assert runner.calls[2]["argv"][5] == "openrouter/deepseek/deepseek-v4-flash"
+        assert result["status"] == "tests_run"
+        assert result["backend"] == "openrouter"
+        assert result["model"] == "openrouter/deepseek/deepseek-v4-flash"
+        assert result["attempts"][2]["paid"] is True
+        assert result["attempts"][2]["paid_reserved_usd"] == 0.25
+        assert _ledger_spent(tmp_path) == 0.25
+        assert result["fallback_used"] is True
+        assert [a["backend"] for a in result["attempts"]] == ["opencode", "codex", "openrouter"]
+
+    def test_openrouter_default_model_is_paid_deepseek(self):
+        assert fixer.openrouter_model({}) == "openrouter/deepseek/deepseek-v4-flash"
+
+    @pytest.mark.parametrize("model", ["z-ai/glm-5.3", "openai/gpt", "deepseek/x;rm -rf"])
+    def test_openrouter_refuses_non_deepseek_or_unsafe(self, model):
+        assert fixer.openrouter_model({"NIGHTSHIFT_OPENROUTER_MODEL": model}) is None
+
+    def test_paid_cap_refuses_fallback_once_reached(self, queue, tmp_path, monkeypatch):
+        monkeypatch.setenv("NIGHTSHIFT_PAID_CAP_USD", "0.5")
+        (tmp_path / "paid-ledger.json").write_text(json.dumps({"spent_usd": 0.5}))
+        item, runner, result = _run_chain_case(
+            queue, tmp_path, {"opencode": 1, "codex": 1, "openrouter": "diff"}, None
+        )
+        assert item.issue_key == "CLICK-1234567890"
+        assert [call["backend"] for call in runner.calls] == ["opencode", "codex"]
+        assert result["status"] == "failed"
+        assert result["reason"] == "empty_diff"
+        assert result["backend"] == "codex"
+        assert result["paid_cap_usd"] == 0.5
+        assert result["attempts"][-1]["skipped"] == "paid_cap_reached"
+        assert _ledger_spent(tmp_path) == 0.5
+
+    def test_paid_cap_allows_call_that_exactly_reaches_cap(self, queue, tmp_path, monkeypatch):
+        monkeypatch.setenv("NIGHTSHIFT_PAID_CAP_USD", "0.5")
+        (tmp_path / "paid-ledger.json").write_text(json.dumps({"spent_usd": 0.25}))
+        item, runner, result = _run_chain_case(
+            queue, tmp_path, {"opencode": 1, "codex": 1, "openrouter": "diff"}, "openrouter"
+        )
+        assert item.issue_key == "CLICK-1234567890"
+        assert [call["backend"] for call in runner.calls] == ["opencode", "codex", "openrouter"]
+        assert result["status"] == "tests_run"
+        assert _ledger_spent(tmp_path) == 0.5
+
+    def test_corrupt_ledger_fails_closed(self, tmp_path):
+        ledger = tmp_path / "paid-ledger.json"
+        ledger.write_text("not json")
+        assert fixer.reserve_paid_call(ledger, 5.0, 0.25, "m")[0] is False
+
+    def test_ledger_path_uses_state_dir_above_workspace(self, tmp_path):
+        root = tmp_path / "state" / "workspaces" / "abc"
+        assert fixer.paid_ledger_path({}, repos_root=root) == tmp_path / "state" / fixer._PAID_LEDGER_NAME
+        env = {"NIGHTSHIFT_PAID_LEDGER": str(tmp_path / "custom.json")}
+        assert fixer.paid_ledger_path(env, repos_root=root) == tmp_path / "custom.json"
+
+    def test_all_backends_fail_reports_empty_diff(self, queue, tmp_path, monkeypatch):
+        monkeypatch.setenv("NIGHTSHIFT_OPENROUTER_MODEL", "openrouter/deepseek/deepseek-v4-flash")
+        item, runner, result = _run_chain_case(
+            queue, tmp_path, {"opencode": 1, "codex": "timeout", "openrouter": 0}, None
+        )
+        assert item.issue_key == "CLICK-1234567890"
+        assert [call["backend"] for call in runner.calls] == ["opencode", "codex", "openrouter"]
+        assert result["status"] == queue.get(item.issue_key).status == "failed"
+        assert result["reason"] == "empty_diff"
+        assert result["failed"] == 1
+        assert result["backend"] == "openrouter"
+        assert result["attempts"][1]["timed_out"] is True
+
+    def test_out_of_scope_change_stops_chain(self, queue, tmp_path):
+        item = make_item()
+        queue.enqueue(item)
+        git = FakeGit(results={("diff", "--name-only"): (0, "src/other.py\n")})
+        runner = ChainRunner(git, {"opencode": 0, "codex": 0})
+        result = fix_one(queue, tmp_path, runner=runner, git=git)
+        assert [call["backend"] for call in runner.calls] == ["opencode"]
+        assert result["reason"] == "out_of_scope"
+        assert result["status"] == "failed"
+
+    def test_child_env_uses_host_home_only_when_absolute(self):
+        assert fixer.child_env({"HOME": "/iso", "NIGHTSHIFT_HOST_HOME": "/Users/jj"})["HOME"] == "/Users/jj"
+        assert fixer.child_env({"HOME": "/iso", "NIGHTSHIFT_HOST_HOME": "rel"})["HOME"] == "/iso"
+        assert fixer.child_env({"HOME": "/iso"})["HOME"] == "/iso"
+
+    def test_tirion_backend_when_requested(self, queue, tmp_path, monkeypatch):
+        monkeypatch.setenv("NIGHTSHIFT_FIXER_BACKEND", "tirion")
+        queue.enqueue(make_item())
+        runner = FakeRunner()
+        result = fix_one(queue, tmp_path, runner=runner, git=FakeGit())
+        assert runner.calls[0]["argv"][0] == "tirion"
+        assert runner.calls[0]["timeout"] == 960
+        assert result["backend"] == "tirion"
+
+    @pytest.mark.parametrize("content", ['{"spent_usd": NaN}', '{"spent_usd": -100}', '{"spent_usd": -Infinity}'])
+    def test_non_finite_or_negative_ledger_fails_closed(self, tmp_path, content):
+        ledger = tmp_path / "paid-ledger.json"
+        ledger.write_text(content)
+        assert fixer.reserve_paid_call(ledger, 9.0, 0.25, "m")[0] is False
+
+    def test_zero_cap_disables_paid_calls(self, tmp_path):
+        assert fixer.paid_cap_usd({"NIGHTSHIFT_PAID_CAP_USD": "0"}) == 0.0
+        assert fixer.reserve_paid_call(tmp_path / "paid-ledger.json", 0.0, 0.25, "m")[0] is False
