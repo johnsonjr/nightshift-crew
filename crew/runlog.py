@@ -169,7 +169,7 @@ class ReadOnlyDb:
             return
         if self.path.is_file():
             try:
-                conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+                conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
                 conn.row_factory = sqlite3.Row
                 self._conn = conn
             except sqlite3.Error:

@@ -95,6 +95,11 @@ def _reason_for(item, verdict, outcome) -> str:
     failed = _failed_checks(verdict)
     if failed and status in _FAILED_STATUSES:
         return "failed checks: " + ", ".join(failed)
+    verifier = (outcome or {}).get("verifier") or {}
+    if status in _FAILED_STATUSES and verifier.get("outcome") == "failed":
+        if verifier.get("reason"):
+            return "verifier: " + str(verifier["reason"])
+        return "verifier: failed" + (" (no verdict file)" if not verdict else "")
     fixer = (outcome or {}).get("fixer") or {}
     if status in _FAILED_STATUSES and fixer.get("reason"):
         return "fixer: " + str(fixer["reason"])
@@ -134,6 +139,13 @@ def _ledger_row(item, verdict, evidence_dir, backend, base, outcome) -> dict:
     return entry
 
 
+
+def _reached_verifier(status, verdict, outcome) -> bool:
+    """True when a failed/rejected item was actually judged by the Verifier."""
+    if status == "rejected" or verdict:
+        return True
+    return ((outcome or {}).get("verifier") or {}).get("outcome") in ("failed", "rejected")
+
 def build_scorecard(run_dir=None, db_path=None, evidence_dir=None) -> dict:
     """Compute the scorecard dict for a run. All inputs are read-only."""
     run_dir = Path(run_dir) if run_dir else None
@@ -161,6 +173,7 @@ def build_scorecard(run_dir=None, db_path=None, evidence_dir=None) -> dict:
     by_backend = Counter()
     ledger = []
     reasons = []
+    verifier_failed = 0
     for item in sorted(items, key=lambda row: str(row.get("issue_key"))):
         key = str(item.get("issue_key"))
         status = item.get("status")
@@ -177,11 +190,13 @@ def build_scorecard(run_dir=None, db_path=None, evidence_dir=None) -> dict:
         base = attempts.get(key, {}).get("base")
         entry = _ledger_row(item, verdict, evidence_dir, backend, base, outcome)
         if status in _FAILED_STATUSES:
+            if _reached_verifier(status, verdict, outcome):
+                verifier_failed += 1
             reasons.append({"issue_key": key, "status": status, "reason": entry.get("reason", NOT_RECORDED)})
         ledger.append(entry)
 
     verified = counts.get("verified", 0) + counts.get("merged", 0) + counts.get("pr_opened", 0)
-    judged = verified + sum(counts.get(s, 0) for s in _FAILED_STATUSES)
+    judged = verified + verifier_failed
     return {
         "run_dir": str(run_dir) if run_dir else None,
         "db": str(db_path),
@@ -192,7 +207,8 @@ def build_scorecard(run_dir=None, db_path=None, evidence_dir=None) -> dict:
         "counts": dict(counts),
         "verifier": {
             "accepted": verified,
-            "not_accepted": sum(counts.get(s, 0) for s in _FAILED_STATUSES),
+            "not_accepted": verifier_failed,
+            "failed_before_verifier": sum(counts.get(s, 0) for s in _FAILED_STATUSES) - verifier_failed,
             "acceptance_rate": round(verified / judged, 4) if judged else None,
             "verdict_files": len(verdicts),
         },
