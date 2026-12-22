@@ -143,8 +143,9 @@ def test_scorecard_counts_projects_and_reasons(tmp_path):
     assert card["counts"]["verified"] == 1 and card["counts"]["failed"] == 1
     assert card["by_project"]["johnsonjr/click"]["verified"] == 1
     assert card["by_project"]["johnsonjr/requests"]["rejected"] == 1
-    assert card["verifier"]["accepted"] == 1 and card["verifier"]["not_accepted"] == 2
-    assert card["verifier"]["acceptance_rate"] == pytest.approx(1 / 3, abs=1e-3)
+    assert card["verifier"]["accepted"] == 1 and card["verifier"]["not_accepted"] == 1
+    assert card["verifier"]["failed_before_verifier"] == 1
+    assert card["verifier"]["acceptance_rate"] == 0.5
     reasons = {r["issue_key"]: r["reason"] for r in card["reasons"]}
     assert reasons["A2"] == "fixer: empty_diff"
     assert reasons["A4"] == "failed checks: tests_pass"

@@ -139,12 +139,12 @@ def _ledger_row(item, verdict, evidence_dir, backend, base, outcome) -> dict:
     return entry
 
 
-
 def _reached_verifier(status, verdict, outcome) -> bool:
     """True when a failed/rejected item was actually judged by the Verifier."""
     if status == "rejected" or verdict:
         return True
     return ((outcome or {}).get("verifier") or {}).get("outcome") in ("failed", "rejected")
+
 
 def build_scorecard(run_dir=None, db_path=None, evidence_dir=None) -> dict:
     """Compute the scorecard dict for a run. All inputs are read-only."""

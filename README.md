@@ -86,9 +86,11 @@ From `omega/`, follow live events with `tail -f state/events.jsonl` once the fil
 
 | Artifact | Status |
 | --- | --- |
-| 6+ hour unattended run log | Pending overnight qualifying run |
-| Sample morning report | Pending overnight qualifying run |
-| Demo video link | Pending overnight qualifying run |
+| [6+ hour unattended run log](evidence/night-20261221-v2/night-timeline-2026-12-22.md) | `night-20261221-v2` ran unattended for about **7.24 hours** (Dec 22, 2026, 12:42 AM to 7:57 AM ET). It completed **84/84 cycles** with **425 heartbeats** and **$0 in recorded paid fallback spend**. |
+| [Morning report and Verifier scorecard](evidence/night-20261221-v2/morning-report-2026-12-22.md) | **20 issues verified** and **1 honest failure**. The Requests candidate missed its pytest baseline. |
+| Run validation | Passed. [JSON checks](evidence/night-20261221-v2/validation.json) · [Text result](evidence/night-20261221-v2/validation-result.txt) |
+| SIGKILL crash drills | **2 passed**. [Fixer in flight](evidence/night-20261221-v2/drill-fixer-in-flight.json) · [After Fixer persist](evidence/night-20261221-v2/drill-after-fixer-persist.json) |
+| Demo video link | Pending recording |
 
 ## License
 
