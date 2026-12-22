@@ -37,7 +37,7 @@ run artifacts in [`evidence/night-20261221-v2/`](../evidence/night-20261221-v2/)
 | Repository URL | https://github.com/johnsonjr/nightshift-crew (public, Apache-2.0) |
 | Demo video URL | [ ] pending recording |
 | Description | [PENDING JJ: short description of the Watcher / Fixer / Verifier / Reporter crew] |
-| Unattended run log (6+ h) | https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/night-timeline-2026-12-22.md and https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/events.jsonl (7.24 h unattended) |
+| Unattended run log (6+ h) | https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/night-timeline-2026-12-22.md and https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/events.jsonl (7.24 h unattended); same log in https://github.com/johnsonjr/nightshift-crew/tree/main/runs |
 | Crash-recovery evidence | https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/drill-fixer-in-flight.json and https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/drill-after-fixer-persist.json |
 | Sample morning report | https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/morning-report-2026-12-22.md |
 | Team members | Johnson (solo) |

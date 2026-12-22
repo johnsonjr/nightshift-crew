@@ -13,7 +13,7 @@ Staged demos and faked logs mean disqualification.
 
 | Criterion | Points | Scenes | What the viewer sees |
 | --- | ---: | --- | --- |
-| Tirion and SonarQube | 25 | 2, 3 | Tirion making a real edit; Tirion commits that fixed Sonar findings; green gate on `main` |
+| Tirion and SonarQube | 25 | 2, 3 | Tirion's saved session fixing a Sonar finding; the commits that followed; green gate on `main` |
 | Omega | 25 | 4, 5, 6 | One full four-role cycle; 7.24-hour log; SIGKILL and resume |
 | Both tools working together | 20 (tie-break) | 2, 3, 4 | Sonar finds a problem in the crew, Tirion fixes it; Sonar issues feed the Omega crew |
 | Would a real team leave this running? | 20 | 1, 4, 7 | Morning report, nightly cap, a failure reported plainly, human review |
@@ -32,7 +32,7 @@ cutoff is Dec 22 at 6:00 PM ET.
 | 4. Record the voice, then cut the clips to it | 40 min | One export, under 3:00 |
 | 5. Upload and check in a private window | 15 min | The link plays while signed out |
 
-If time runs short, drop the live Tirion clip in scene 2 to 5 seconds and cut
+If time runs short, shorten the Tirion log in scene 2 to 5 seconds and cut
 scene 5. Don't cut scene 6; the pull-the-plug test is required.
 
 ## Pre-flight checks
@@ -47,24 +47,20 @@ cd ~/nightshift/repos/nightshift-crew && git checkout main && git pull
 export RUN=omega/.runs/night-20261221-v2 E=evidence/night-20261221-v2
 ```
 
-- [ ] **Confirm which Fixer ran overnight.** The default on `main` is OpenCode,
-      then Codex, then a capped paid model. Tirion runs only when
-      `NIGHTSHIFT_FIXER_BACKEND=tirion` is set. The morning report says
-      `not recorded`. Check the launch command and the saved agent logs:
+- [x] **Confirm which Fixer ran overnight.** OpenCode made all 21 attempts. The
+      morning report says `not recorded`, but every saved agent log names
+      `deepseek-v4.1-flash-free`, and none mentions Codex or Tirion. To check:
 
   ```bash
-  find "$RUN/workspaces" -name '*-stdout.log' -exec head -n 3 {} +
+  grep -lF 'deepseek-v4.1-flash-free' "$RUN"/workspaces/*/evidence/*-stderr.log | wc -l
   ```
 
-  Scene 4 says OpenCode with Codex as backup. Correct that line if the logs
-  show something else.
-- [ ] **Merge the corrected README Fixer description to `main`.** Leave its test
-      count at 170; Tirion corrects it to 237 on camera in scene 2.
+- [x] **Merge the corrected README to `main`.** PR #21 updated the test count to
+      237, so scene 2 no longer uses that edit.
 - [ ] `python3 -m pytest -q` ends with `237 passed`.
 - [ ] The validator command in scene 5 ends with `RESULT: PASS`.
 - [ ] `node --version` is 24 or newer, and `npm ci` has run in `omega/`.
 - [ ] `jq` is installed.
-- [ ] Tirion completes a short headless run with the `nvidia-free` profile.
 - [ ] Terminal is at 18 pt or larger and about 110 columns wide. Notifications
       are off. No tokens appear in the prompt, scrollback or browser tabs.
 - [ ] Browser tabs are open and signed out where possible:
@@ -86,21 +82,11 @@ export RUN=omega/.runs/night-20261221-v2 E=evidence/night-20261221-v2
 
 ### Scene 2 · 0:15–0:45 · Tirion builds the crew
 
-**Screen:** a live headless Tirion run making a real edit to this repo, then the
-two commits. Speed up the wait and caption it, for example `Tirion, 6x speed`.
-
-Correcting the README's test count is a good task: it's real, small and needed.
-Start on a new branch, then review and commit the result.
+**Screen:** Tirion's saved session log from Dec 18, then the two commits. Caption
+the log `saved session log, Dec 18`. Its session ID matches commit `e20bcd9`.
 
 ```bash
-tirion --prompt 'In README.md, change "170 tests" to "237 tests". Edit only that file. Do not commit.' \
-  --format result-json --prompt-permission-mode fail-on-ask \
-  --build-provider-profile nvidia-free --build-base-model z-ai/glm-5.3-flash \
-  --mode build --timeout 300
-```
-
-```bash
-git diff
+cat ~/nightshift/evidence/sprint1-fixer-gate-fix2-session.stderr
 ```
 
 ```bash
@@ -114,8 +100,9 @@ git show -s --format='%h %s%n   %(trailers:key=Tirion-Session)' e20bcd9 94fb5bf
 > I built the core of this crew with Tirion, running headless: the queue, the
 > Watcher, the first Fixer, the Verifier and the Reporter. Eighteen commits carry
 > a Tirion session ID. SonarQube checked that work too. It flagged unsafe file
-> paths in the Fixer, and Tirion fixed them in these two commits. Codex helped
-> with later pieces, including the Omega integration.
+> paths in the Fixer. This is Tirion's saved log from one of those fixes, and the
+> commit that followed. Codex helped with later pieces, including the Omega
+> integration.
 
 ### Scene 3 · 0:45–0:57 · Green gate
 
@@ -141,7 +128,7 @@ sed -n '/^## Summary/,/^## Timeline/p' $E/night-timeline-2026-12-22.md
 ```
 
 > Omega runs the four roles. The Watcher polls SonarQube. The Fixer edits an
-> isolated clone; overnight that was OpenCode, with Codex as backup. The Verifier
+> isolated clone; overnight, that was OpenCode on a free model. The Verifier
 > is plain Python, not a model. It checks the diff and reruns the tests. Then the
 > Reporter updates the report. This first cycle took 37 seconds.
 >
@@ -192,14 +179,18 @@ npm run -s drill:gap 2>/dev/null | jq "$F"
 
 ### Scene 7 · 2:20–2:45 · The failure, and the close
 
-**Screen:** the failed row under "Needs a human", then the repository page. Stay
-at the top of the README.
+**Screen:** the failed row under "Needs a human", then the `pyproject.toml` fix,
+then the repository page. Stay at the top of the README.
+
+```bash
+git -C "$RUN/workspaces/7b147bbf-9308-4940-923c-18c9ebddf06f/requests" diff -- pyproject.toml
+```
 
 > Back to the report. After one change in Requests, 603 tests passed instead of
 > 619. The Verifier failed it, and it's the first item I see. Verified has limits
-> too: most of these fixes are in workflow files the tests don't cover. So a
-> person reviews every one before it merges. The code and last night's evidence
-> are on GitHub. Thanks for watching.
+> too. This fix pins every dependency in Requests to an exact version. The tests
+> pass, but I wouldn't ship that in a library. So a person reviews every fix. The
+> code and last night's evidence are on GitHub. Thanks for watching.
 
 ## Where each number comes from
 
@@ -207,7 +198,8 @@ at the top of the README.
 | --- | --- |
 | 20 verified, 1 failed, 3 queued, 0 merged | Morning report, Counts |
 | 603 against a baseline of 619 | Morning report, Verifier evidence |
-| 18 of the 20 verified fixes are not in Python files | Morning report, Verifier evidence |
+| OpenCode made every overnight attempt | 21 `*-stderr.log` files under the run's `workspaces/` folder, all naming its model |
+| One verified fix pins every Requests dependency | Saved diff for `AaKEAEwlt2AyMdm2-5Qz` |
 | 7.24 hours, 84 cycles, 425 heartbeats, 0 resumes | Night timeline, Summary |
 | First cycle took 37 seconds | Night timeline, cycle 1: 05:42:53 to 05:43:30 UTC |
 | 12 fixes in the first hour, reset at 7 AM ET | Night timeline, cycles 1–12 and 76; `max_issues_per_night` in `config/safety.json` |
@@ -219,7 +211,7 @@ at the top of the README.
 
 | Don't say | Why |
 | --- | --- |
-| "Tirion fixed 20 issues overnight" | The default overnight Fixer was OpenCode, then Codex |
+| "Tirion fixed 20 issues overnight" | OpenCode made all 21 overnight attempts |
 | "20 issues fixed" or "resolved" | They're verified local changes; the forks' Sonar issues are still open |
 | "The overnight run survived a crash" | It had 0 resumes; the drills are separate and use fixtures |
 | "The Fixer runs the tests" | Only the Verifier runs them |

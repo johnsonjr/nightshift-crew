@@ -2,9 +2,11 @@
 .claude-flow/
 .swarm/
 
-# Night Shift runtime
+# Night Shift runtime (published run logs under /runs are the exception)
 node_modules/
-runs/
+**/runs/*
+!/runs/README.md
+!/runs/night-20261221-v2/
 *.log
 
 # Python
