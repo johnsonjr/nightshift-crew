@@ -58,8 +58,8 @@ export RUN=omega/.runs/night-20261221-v2 E=evidence/night-20261221-v2
 
   Scene 4 says OpenCode with Codex as backup. Correct that line if the logs
   show something else.
-- [ ] **Make the README agree.** It calls Tirion "the live Fixer agent" and
-      gives 170 tests. `main` has 237.
+- [ ] **Merge the corrected README Fixer description to `main`.** Leave its test
+      count at 170; Tirion corrects it to 237 on camera in scene 2.
 - [ ] `python3 -m pytest -q` ends with `237 passed`.
 - [ ] The validator command in scene 5 ends with `RESULT: PASS`.
 - [ ] `node --version` is 24 or newer, and `npm ci` has run in `omega/`.
