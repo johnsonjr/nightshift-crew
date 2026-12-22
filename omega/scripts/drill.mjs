@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fixture, newState, root, seed, setupRepo } from '../test/fixture.mjs';
-import { inside, openQueue } from '../src/reconcile.mjs';
+import { openQueue } from '../src/reconcile.mjs';
 import { readEvents, runNightshift, statePaths } from '../src/runner.mjs';
 import { signalGroup } from '../src/tools.mjs';
 import { evaluate } from '../src/trajectory.mjs';
 import { checkpoints, openStore } from '../src/workflow.mjs';
 
 const script = fileURLToPath(import.meta.url);
+const runsRoot = join(realpathSync(root), '.runs');
 const getArg = (flag) => process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : undefined;
 
 async function runWorker() {
-  const [, , , stateDir, mode, runId, cycles] = process.argv;
+  const [, , , runDir, mode, runId, cycles] = process.argv;
+  if (!runDir || !/^omega-[A-Za-z0-9]{6}$/.test(runDir)) throw new Error('Invalid drill run directory name');
+  const stateDir = join(runsRoot, runDir);
+  if (realpathSync(stateDir) !== stateDir) throw new Error('Drill state must stay inside .runs');
   const settings = {
     ...fixture(stateDir, mode), runId, cycles: Number(cycles),
     afterFixerPersist: mode === 'gap' ? async ({ issue }) => {
@@ -43,7 +47,7 @@ async function until(read, description) {
 }
 
 function launch(stateDir, mode, runId, cycles) {
-  const child = spawn(process.execPath, [script, 'worker', stateDir, mode, runId, String(cycles)], {
+  const child = spawn(process.execPath, [script, 'worker', basename(stateDir), mode, runId, String(cycles)], {
     cwd: root, shell: false, stdio: ['ignore','pipe','ignore'],
   });
   let output = '';
@@ -59,9 +63,10 @@ async function runDrill() {
   const requested = getArg('--case') ?? 'fixer-in-flight';
   assert.ok(['fixer-in-flight', 'after-fixer-persist'].includes(requested));
   const gap = requested === 'after-fixer-persist';
-  const requestedDir = getArg('--state-dir');
-  const stateDir = requestedDir ? inside(resolve(root), requestedDir) : newState();
-  assert.ok(!existsSync(statePaths(stateDir).db), 'Use a fresh drill state directory');
+  assert.ok(!process.argv.includes('--state-dir'), 'Drills create a fresh state directory inside .runs');
+  const runsEntry = lstatSync(runsRoot, { throwIfNoEntry: false });
+  assert.ok(!runsEntry || runsEntry.isDirectory(), 'Drill .runs must be a directory');
+  const stateDir = newState(runsRoot);
   const runId = getArg('--run-id') ?? (gap ? 'drill-checkpoint-gap' : 'drill-sigkill');
   setupRepo(stateDir);
   seed(stateDir, ['completed','bad','crash','remaining']);

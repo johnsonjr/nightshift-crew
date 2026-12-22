@@ -94,9 +94,14 @@ test('queue validates paths before creating databases', (t) => {
   openQueue(valid, allowed).close();
   assert.ok(existsSync(valid));
 
-  for (const path of [null, '', valid + '\0', allowed + '/nested/../queue.sqlite']) {
+  for (const path of [
+    null, '', valid + '\0', allowed + '/nested/../queue.sqlite', valid + '?mode=memory',
+    join(allowed, 'file:queue.sqlite'), join(allowed, 'unsafe#dir', 'queue.sqlite'),
+    join(allowed, 'unsafe dir', 'queue.sqlite'), join(allowed, 'queue.txt'),
+  ]) {
     assert.throws(() => openQueue(path, allowed), /invalid_queue_path/);
   }
+  assert.deepEqual(readdirSync(allowed), ['nested']);
   const escaped = join(outside, 'queue.sqlite');
   symlinkSync(outside, join(allowed, 'linked'));
   symlinkSync(escaped, join(allowed, 'linked.sqlite'));

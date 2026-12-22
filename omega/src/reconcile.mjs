@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gitExecutable, signalGroup, validKey } from './tools.mjs';
 
@@ -28,10 +28,17 @@ export function openQueue(dbPath, allowedRoot = homedir()) {
   const realParent = realpathSync(parent);
   if (!contains(realRoot, realParent)) throw new Error('queue_path_outside_root');
   const path = resolve(realParent, relative(parent, target));
+  if (/[:?#\0]/.test(path) ||
+      !/^[A-Za-z0-9._-]+\.(?:db|sqlite|sqlite3)$/.test(basename(path)) ||
+      !path.slice(sep.length).split(sep).every((segment) => /^[A-Za-z0-9._-]+$/.test(segment))) {
+    throw new Error('invalid_queue_path');
+  }
   const entry = lstatSync(path, { throwIfNoEntry: false });
   if (entry && !entry.isFile()) throw new Error('invalid_queue_path');
 
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const prefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+  if (!path.startsWith(prefix)) throw new Error('queue_path_outside_root');
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA busy_timeout = 5000;
