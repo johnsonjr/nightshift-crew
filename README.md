@@ -33,7 +33,7 @@ The runner persists B21 admission and attempt counts across restarts. Both caps 
 
 ### Python suite
 
-From the repo root, with Python 3 and pytest installed. This checkout has **170 tests**.
+From the repo root, with Python 3 and pytest installed. This checkout has **237 tests**.
 
 ```bash
 pytest -q
@@ -80,7 +80,8 @@ From `omega/`, follow live events with `tail -f state/events.jsonl` once the fil
 - **Tirion** wrote the core of the crew: the queue, Watcher, first Fixer, Verifier and Reporter. Those commits carry a `Tirion-Session` trailer. Tirion also authored Chunk 2B (S8706/S8707) using `nvidia/nemotron-3.5-lightning-30b-a3b` on NVIDIA's free tier. It was the original live Fixer and is still available as an [optional backend](crew/fixer.py), using the `nvidia-free` profile with `z-ai/glm-5.3-flash`.
 - **Codex** (`gpt-6.2-sol`) accelerated build chunks 2C–2E, 3D, and Omega 4C–5C. It is also the live Fixer's second choice.
 - **OpenCode** (`opencode/deepseek-v4.1-flash-free`) served as the independent, read-only build verifier. The builder never verifies its own work. Since [PR #16](https://github.com/johnsonjr/nightshift-crew/pull/16), it is also the live Fixer's first choice. During orchestration, the [Python Verifier](crew/verifier.py) handles diff and test checks.
-- **SonarQube Cloud** gates `main`. Its latest available `main` analysis was for `0f00b5c` and reported **Quality Gate OK** and **0 open issues**. The Omega integration PR also passed SonarCloud Code Analysis. [Main dashboard](https://sonarqube.us/dashboard?id=johnsonjr_nightshift-crew&branch=main) · [Omega integration PR analysis](https://sonarqube.us/dashboard?id=johnsonjr_nightshift-crew&pullRequest=13)
+- **SonarQube Cloud** gates `main`. Its latest `main` analysis is for `7785242` and reports **Quality Gate OK**, **0 open issues**, and **0 security hotspots**. The Omega integration PR also passed SonarCloud Code Analysis. [Main dashboard](https://sonarqube.us/dashboard?id=johnsonjr_nightshift-crew&branch=main) · [Omega integration PR analysis](https://sonarqube.us/dashboard?id=johnsonjr_nightshift-crew&pullRequest=13)
+- **Target projects on SonarQube Cloud:** the Watcher polls open findings from [johnsonjr/click](https://sonarqube.us/dashboard?id=johnsonjr_click) and [johnsonjr/requests](https://sonarqube.us/dashboard?id=johnsonjr_requests).
 
 ## Evidence and demo
 
@@ -90,6 +91,8 @@ From `omega/`, follow live events with `tail -f state/events.jsonl` once the fil
 | [Morning report and Verifier scorecard](evidence/night-20261221-v2/morning-report-2026-12-22.md) | **20 issues verified** and **1 honest failure**. The Requests candidate missed its pytest baseline. |
 | Run validation | Passed. [JSON checks](evidence/night-20261221-v2/validation.json) · [Text result](evidence/night-20261221-v2/validation-result.txt) |
 | SIGKILL crash drills | **2 passed**. [Fixer in flight](evidence/night-20261221-v2/drill-fixer-in-flight.json) · [After Fixer persist](evidence/night-20261221-v2/drill-after-fixer-persist.json) |
+| [Raw run log](evidence/night-20261221-v2/events.jsonl) | The unedited `events.jsonl` from `night-20261221-v2`: **3,198 timestamped events**, 1.66 MB, secret-scanned before check-in. |
+| [SHA-256 checksums](evidence/night-20261221-v2/SHA256SUMS.txt) | `SHA256SUMS.txt` covers every file in `evidence/night-20261221-v2/`; verify with `cd evidence/night-20261221-v2 && shasum -a 256 -c SHA256SUMS.txt`. |
 | Demo video link | Pending recording |
 
 ## License
