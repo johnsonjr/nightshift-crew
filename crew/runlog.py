@@ -65,7 +65,11 @@ def parse_timestamp(value):
 def allowed_roots() -> list:
     """Trusted roots for operator-supplied paths: the working directory, the
     user's home directory and the system temporary directory."""
-    roots = [Path.cwd(), Path.home(), Path(tempfile.gettempdir())]
+    roots = [Path.cwd(), Path.home()]
+    try:
+        roots.append(Path(tempfile.gettempdir()))
+    except (FileNotFoundError, OSError):
+        pass  # no usable temp directory: keep cwd and home
     resolved = []
     for root in roots:
         try:
@@ -159,6 +163,10 @@ class ReadOnlyDb:
     def __init__(self, db_path):
         self.path = Path(db_path).expanduser()
         self._conn = None
+        try:
+            self.path = checked_path(db_path)
+        except (OSError, RuntimeError, ValueError):
+            return
         if self.path.is_file():
             try:
                 conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
