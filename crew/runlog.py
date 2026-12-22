@@ -141,7 +141,7 @@ def read_json(path):
 
 def evidence_dir_for(run_dir) -> Path:
     """Evidence directory of an Omega run, falling back to the run dir itself."""
-    run_dir = Path(run_dir)
+    run_dir = Path(run_dir).expanduser()
     nested = run_dir / EVIDENCE_SUBPATH
     return nested if nested.is_dir() else run_dir
 
@@ -169,7 +169,7 @@ class ReadOnlyDb:
             return
         if self.path.is_file():
             try:
-                conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+                conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
                 conn.row_factory = sqlite3.Row
                 self._conn = conn
             except sqlite3.Error:

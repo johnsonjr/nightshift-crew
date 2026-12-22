@@ -31,6 +31,12 @@ from crew.runlog import (
 
 TICK = chr(96)
 
+#: Known runner budget fields; anything else in budget.json is not printed.
+_BUDGET_FIELDS = (
+    "night", "admissions", "attempts", "providerFailures", "backoffUntil",
+    "maxAdmissions", "maxAttempts", "paidFallback",
+)
+
 #: Events that get their own timeline row. Heartbeats are summarised instead.
 _TIMELINE_EVENTS = frozenset({
     "cycle_start", "resume", "cycle_finish", "poll_wait", "tool_finish", "disposition",
@@ -124,7 +130,7 @@ def _spend_section(run_dir, spend_ledger) -> list:
         lines.append("Budget file is present but unreadable." if budget_path.exists() else "Not present.")
     else:
         lines += ["| Field | Value |", "| --- | --- |"]
-        lines += [f"| {escape_cell(k)} | {escape_cell(budget[k])} |" for k in sorted(budget)]
+        lines += [f"| {k} | {escape_cell(budget[k])} |" for k in _BUDGET_FIELDS if k in budget]
     lines.append("")
     return lines
 

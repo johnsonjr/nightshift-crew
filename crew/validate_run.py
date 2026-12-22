@@ -32,7 +32,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from crew.runlog import (checked_path, 
+from crew.queue import STATUSES
+from crew.runlog import (
+    checked_path,
     ReadOnlyDb,
     escape_cell,
     evidence_dir_for,
@@ -137,11 +139,36 @@ def check_crash_recovery(events, run_dir, crash_evidence) -> dict:
 
 def _find_report(evidence_dir: Path, explicit):
     if explicit:
-        path = Path(explicit)
+        path = Path(explicit).expanduser()
         return path if path.is_file() else None
     reports = sorted(evidence_dir.glob("morning-report-*.md"))
     return reports[-1] if reports else None
 
+
+
+def _issue_cells(text) -> set:
+    """Issue keys listed in the issue column of the report's tables.
+
+    Tables that start with a Status column carry the issue in the second
+    column; tables that start with Issue carry it in the first. Other
+    columns (reasons, messages) are ignored.
+    """
+    cells = set()
+    issue_column = None
+    for line in text.splitlines():
+        row = line.strip()
+        if not (row.startswith("| ") and row.endswith(" |")):
+            issue_column = None
+            continue
+        parts = [c.strip() for c in row[2:-2].split(" | ")]
+        if parts[0] in ("Status", "Issue"):
+            issue_column = 1 if parts[0] == "Status" else 0
+            continue
+        if issue_column is None and parts[0] in STATUSES:
+            issue_column = 1  # status-first row in a table without a header
+        if issue_column is not None and len(parts) > issue_column:
+            cells.add(parts[issue_column])
+    return cells
 
 def check_morning_report(evidence_dir, queue_items, explicit) -> dict:
     report = _find_report(Path(evidence_dir), explicit)
@@ -154,9 +181,7 @@ def check_morning_report(evidence_dir, queue_items, explicit) -> dict:
     if queue_items is None:
         return _check("morning_report", False, report.name + ": queue unreadable, item coverage not checked")
     missing = [a for a in _REPORT_ANCHORS if a not in text]
-    rows = (line.strip() for line in text.splitlines())
-    cells = {cell.strip() for row in rows if row.startswith("| ") and row.endswith(" |")
-             for cell in row[2:-2].split(" | ")}
+    cells = _issue_cells(text)
     absent = sorted(str(i.get("issue_key")) for i in queue_items
                     if i.get("status") != "queued" and escape_cell(i.get("issue_key")).strip() not in cells)
     detail = report.name + ": " + ("missing sections " + ", ".join(missing) if missing else "all sections present")
