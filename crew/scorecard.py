@@ -51,7 +51,7 @@ def _receipt_backends(db_rows) -> dict:
             continue
         try:
             result = json.loads(row.get("result") or "")
-        except ValueError:
+        except (TypeError, ValueError):
             continue
         if not isinstance(result, dict):
             continue
@@ -89,8 +89,9 @@ def _failed_checks(verdict) -> list:
 def _reason_for(item, verdict, outcome) -> str:
     """Best recorded explanation for a failed or rejected item."""
     status = item.get("status")
-    if verdict and verdict.get("status", status) == status and isinstance(verdict.get("reason"), str):
-        return verdict["reason"]
+    reason = (verdict or {}).get("reason")
+    if isinstance(reason, str) and reason.strip() and verdict.get("status", status) == status:
+        return reason
     failed = _failed_checks(verdict)
     if failed and status in _FAILED_STATUSES:
         return "failed checks: " + ", ".join(failed)
@@ -102,7 +103,9 @@ def _reason_for(item, verdict, outcome) -> str:
 
 def _anchor(item, verdict, evidence_dir: Path) -> dict:
     """Evidence anchors for one item: branch, verdict file, test counts."""
-    key = item["issue_key"]
+    key = item.get("issue_key")
+    if key is None:
+        return {"branch": "n/a"}
     anchor = {"branch": "crew/" + safe_key_fragment(key)}
     if verdict:
         anchor["verdict_file"] = "verdict-" + safe_key_fragment(key) + ".json"
@@ -113,11 +116,31 @@ def _anchor(item, verdict, evidence_dir: Path) -> dict:
     return anchor
 
 
+def _ledger_row(item, verdict, evidence_dir, backend, base, outcome) -> dict:
+    entry = {
+        "issue_key": str(item.get("issue_key")),
+        "repo": str(item.get("repo") or ""),
+        "rule": item.get("rule"),
+        "file": item.get("file"),
+        "status": item.get("status"),
+        "backend": backend,
+        "evidence": _anchor(item, verdict, evidence_dir),
+    }
+    if base:
+        entry["evidence"]["base_commit"] = base
+    reason = _reason_for(item, verdict, outcome)
+    if reason:
+        entry["reason"] = reason
+    return entry
+
+
 def build_scorecard(run_dir=None, db_path=None, evidence_dir=None) -> dict:
     """Compute the scorecard dict for a run. All inputs are read-only."""
     run_dir = Path(run_dir) if run_dir else None
     if evidence_dir is None:
-        evidence_dir = evidence_dir_for(run_dir) if run_dir else Path(".")
+        evidence_dir = Path(db_path).expanduser().parent if db_path is not None else Path(".")
+        if run_dir is not None:
+            evidence_dir = evidence_dir_for(run_dir)
     evidence_dir = Path(evidence_dir)
     if db_path is None:
         db_path = evidence_dir / "queue.sqlite"
@@ -142,33 +165,19 @@ def build_scorecard(run_dir=None, db_path=None, evidence_dir=None) -> dict:
         key = str(item.get("issue_key"))
         status = item.get("status")
         repo = str(item.get("repo") or "")
+        project = by_project.setdefault(repo, OrderedDict((s, 0) for s in STATUSES))
         if status in counts:
             counts[status] += 1
-        project = by_project.setdefault(repo, OrderedDict((s, 0) for s in STATUSES))
-        if status in project:
             project[status] += 1
         outcome = outcomes.get(key, {})
         backend = receipt_backends.get(key) or outcome.get("backend") or NOT_RECORDED
         if status != "queued":
             by_backend[backend] += 1
         verdict = verdicts.get(key)
-        entry = {
-            "issue_key": key,
-            "repo": repo,
-            "rule": item.get("rule"),
-            "file": item.get("file"),
-            "status": status,
-            "backend": backend,
-            "evidence": _anchor(item, verdict, evidence_dir),
-        }
-        base = (attempts.get(key) or {}).get("base")
-        if base:
-            entry["evidence"]["base_commit"] = base
-        reason = _reason_for(item, verdict, outcome)
-        if reason:
-            entry["reason"] = reason
+        base = attempts.get(key, {}).get("base")
+        entry = _ledger_row(item, verdict, evidence_dir, backend, base, outcome)
         if status in _FAILED_STATUSES:
-            reasons.append({"issue_key": key, "status": status, "reason": reason or NOT_RECORDED})
+            reasons.append({"issue_key": key, "status": status, "reason": entry.get("reason", NOT_RECORDED)})
         ledger.append(entry)
 
     verified = counts.get("verified", 0) + counts.get("merged", 0) + counts.get("pr_opened", 0)
@@ -277,7 +286,7 @@ def main(argv=None) -> int:
         parser.error("one of --run-dir or --db is required")
     card = build_scorecard(args.run_dir, args.db, args.evidence_dir)
     markdown = render_markdown(card)
-    as_json = json.dumps(card, indent=2, sort_keys=True) + "\n"
+    as_json = json.dumps(card, indent=2, sort_keys=True, default=str) + "\n"
     if args.output:
         write_output(args.output, markdown)
     if args.json_output:

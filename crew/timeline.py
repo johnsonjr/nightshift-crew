@@ -72,7 +72,7 @@ def summarize(events) -> dict:
     stamps = [parse_timestamp(e.get("timestamp_utc")) for e in events]
     stamps = [s for s in stamps if s is not None]
     heartbeats = [parse_timestamp(e.get("timestamp_utc")) for e in events if e.get("event") == "heartbeat"]
-    heartbeats = [h for h in heartbeats if h is not None]
+    heartbeats = sorted(h for h in heartbeats if h is not None)
     gaps = [(b - a).total_seconds() for a, b in zip(heartbeats, heartbeats[1:])]
     by_event = Counter(str(e.get("event")) for e in events)
     cycles = _cycle_labels(events)
@@ -97,7 +97,9 @@ def summarize(events) -> dict:
 def _row(entry, labels) -> str:
     stamp = parse_timestamp(entry.get("timestamp_utc"))
     when = stamp.strftime("%Y-%m-%d %H:%M:%S") if stamp else escape_cell(entry.get("timestamp_utc"))
-    cells = [when, labels.get(entry.get("cycle_id"), ""), entry.get("role"), entry.get("event"),
+    cycle = entry.get("cycle_id")
+    label = labels.get(cycle, "") if isinstance(cycle, str) else ""
+    cells = [when, label, entry.get("role"), entry.get("event"),
              entry.get("issue_key") or "", entry.get("outcome") or "", entry.get("reason_code") or ""]
     return "| " + " | ".join(escape_cell(c) for c in cells) + " |"
 
@@ -107,16 +109,19 @@ def _spend_section(run_dir, spend_ledger) -> list:
     lines = ["## Spend telemetry", ""]
     if path is None:
         lines.append("Paid-fallback spend ledger: not present (no paid fallback recorded).")
+    elif spend_ledger is not None and not path.exists():
+        lines.append("Paid-fallback spend ledger: " + _code(path) + " does not exist.")
     elif ledger is None:
         lines.append("Paid-fallback spend ledger: " + _code(path) + " is present but unreadable.")
     else:
         lines += ["Paid-fallback spend ledger: " + _code(path), "", "| Field | Value |", "| --- | --- |"]
         lines += [f"| {key} | {escape_cell(ledger[key])} |"
                   for key in ("spent_usd", "cap_usd", "reserve_usd", "model") if key in ledger]
-    budget = read_json(Path(run_dir) / "budget.json")
+    budget_path = Path(run_dir) / "budget.json"
+    budget = read_json(budget_path)
     lines += ["", "Runner budget (" + _code("budget.json") + "):", ""]
     if budget is None:
-        lines.append("Not present.")
+        lines.append("Budget file is present but unreadable." if budget_path.exists() else "Not present.")
     else:
         lines += ["| Field | Value |", "| --- | --- |"]
         lines += [f"| {escape_cell(k)} | {escape_cell(budget[k])} |" for k in sorted(budget)]
@@ -155,7 +160,7 @@ def render_timeline(run_dir, spend_ledger=None) -> str:
         "## Timeline",
         "",
     ]
-    rows = [_row(e, labels) for e in events if e.get("event") in _TIMELINE_EVENTS or _is_backoff(e)]
+    rows = [_row(e, labels) for e in events if str(e.get("event")) in _TIMELINE_EVENTS or _is_backoff(e)]
     if rows:
         lines += ["| Time (UTC) | Cycle | Role | Event | Issue | Outcome | Reason |",
                   "| --- | --- | --- | --- | --- | --- | --- |"] + rows

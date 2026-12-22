@@ -335,3 +335,70 @@ def test_reporter_default_output_unchanged_and_scorecard_optional(tmp_path):
     with_card = reporter.render_report(items, {}, "now", scorecard.build_scorecard(run))
     assert with_card.startswith(plain.rstrip("\n"))
     assert "## Trust ledger and Verifier scorecard" in with_card
+
+
+def test_scorecard_db_only_loads_neighboring_verdict(tmp_path, monkeypatch):
+    run = _make_run(tmp_path, [], ITEMS, {"A1": {"issue_key": "A1", "passed": 12}})
+    monkeypatch.chdir(tmp_path)
+    db_path = run / "home/nightshift/evidence/queue.sqlite"
+    code, out = _run_cli(scorecard, ["--db", str(db_path), "--json"])
+    assert code == 0
+    assert json.loads(out)["ledger"][0]["evidence"]["tests_passed"] == 12
+
+
+def test_readonly_db_expands_home(tmp_path, monkeypatch):
+    run = _make_run(tmp_path, [], ITEMS)
+    monkeypatch.setenv("HOME", str(run))
+    with runlog.ReadOnlyDb("~/home/nightshift/evidence/queue.sqlite") as db:
+        assert db.available
+        assert len(db.rows("queue")) == len(ITEMS)
+
+
+def test_timeline_renders_events_with_non_string_fields(tmp_path):
+    events = [_event(0, {}, [], cycle=[]), _event(60, [], "heartbeat", cycle={})]
+    events[0]["run_id"] = {}
+    events[1]["run_id"] = []
+    events[0]["reason_code"] = "provider_backoff"
+    run = _make_run(tmp_path, events)
+    markdown = timeline.render_timeline(run)
+    assert "| Cycles | 0 |" in markdown
+    assert "| Heartbeats | 1 |" in markdown
+    assert "provider_backoff" in markdown
+
+
+def test_validator_requires_exact_issue_cell(tmp_path):
+    run = _make_run(tmp_path, [], ITEMS[:1], report=_report_for(["A10"]))
+    check = _checks(validate_run.validate(run))["morning_report"]
+    assert not check["passed"]
+    assert "items not listed: A1" in check["detail"]
+
+
+@pytest.mark.parametrize("invalid_db", [False, True], ids=["missing", "unreadable"])
+def test_validator_requires_queue_for_report_coverage(tmp_path, invalid_db):
+    run = _good_run(tmp_path)
+    db_path = run / "home/nightshift/evidence/queue.sqlite"
+    if invalid_db:
+        db_path.write_text("invalid database", encoding="utf-8")
+    else:
+        db_path.unlink()
+    check = _checks(validate_run.validate(run))["morning_report"]
+    assert not check["passed"]
+    assert "item coverage not checked" in check["detail"]
+
+
+def test_validator_tolerates_non_string_reason_code(tmp_path):
+    run = _good_run(tmp_path)
+    with (run / "events.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"event": "sqlite_disposition", "reason_code": []}) + chr(10))
+    code, out = _run_cli(validate_run, ["--run-dir", str(run)])
+    assert code in (0, 1) and "RESULT:" in out
+
+
+def test_scorecard_json_handles_blob_values(tmp_path):
+    run = _make_run(tmp_path, [], [("A1", "johnsonjr/click", "failed")])
+    conn = sqlite3.connect(run / "home/nightshift/evidence/queue.sqlite")
+    conn.execute("UPDATE queue SET rule = ?", (b"blob",))
+    conn.commit()
+    conn.close()
+    code, out = _run_cli(scorecard, ["--run-dir", str(run), "--json"])
+    assert code == 0 and json.loads(out)["items"] == 1

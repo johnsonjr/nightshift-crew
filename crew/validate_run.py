@@ -25,6 +25,7 @@ CLI::
 
 import argparse
 import json
+import sqlite3
 import sys
 from collections import Counter
 from pathlib import Path
@@ -33,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from crew.runlog import (
     ReadOnlyDb,
+    escape_cell,
     evidence_dir_for,
     parse_timestamp,
     read_events,
@@ -126,7 +128,8 @@ def check_crash_recovery(events, run_dir, crash_evidence) -> dict:
     if resumes:
         signals.append("{} runner resume event(s)".format(resumes))
     recovered = Counter(str(e.get("reason_code")) for e in events
-                        if e.get("event") == "sqlite_disposition" and e.get("reason_code") in _RECOVERY_REASONS)
+                        if e.get("event") == "sqlite_disposition" and isinstance(e.get("reason_code"), str)
+                        and e.get("reason_code") in _RECOVERY_REASONS)
     signals += ["{} {}".format(n, reason) for reason, n in sorted(recovered.items())]
     signals += ["passing drill " + d for d in _drill_passed([run_dir] + list(crash_evidence or []))]
     return _check("crash_recovery", bool(signals), "; ".join(signals) or "no crash-recovery evidence found")
@@ -148,16 +151,17 @@ def check_morning_report(evidence_dir, queue_items, explicit) -> dict:
         text = report.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return _check("morning_report", False, "cannot read {}".format(report))
+    if queue_items is None:
+        return _check("morning_report", False, report.name + ": queue unreadable, item coverage not checked")
     missing = [a for a in _REPORT_ANCHORS if a not in text]
-    absent = []
-    if queue_items is not None:
-        absent = sorted(str(i.get("issue_key")) for i in queue_items
-                        if i.get("status") != "queued" and str(i.get("issue_key")) not in text)
+    rows = (line.strip() for line in text.splitlines())
+    cells = {cell.strip() for row in rows if row.startswith("| ") and row.endswith(" |")
+             for cell in row[2:-2].split(" | ")}
+    absent = sorted(str(i.get("issue_key")) for i in queue_items
+                    if i.get("status") != "queued" and escape_cell(i.get("issue_key")).strip() not in cells)
     detail = report.name + ": " + ("missing sections " + ", ".join(missing) if missing else "all sections present")
     if absent:
         detail += "; items not listed: " + ", ".join(absent)
-    if queue_items is None:
-        detail += "; queue unreadable, item coverage not checked"
     return _check("morning_report", not missing and not absent, detail)
 
 
@@ -167,8 +171,11 @@ def validate(run_dir, min_hours=DEFAULT_MIN_HOURS, report=None, crash_evidence=N
     run_dir = Path(run_dir)
     events, skipped = read_events(run_dir / "events.jsonl")
     evidence_dir = evidence_dir_for(run_dir)
-    with ReadOnlyDb(evidence_dir / "queue.sqlite") as db:
-        queue_items = db.rows("queue") if db.available and "queue" in db.tables() else None
+    try:
+        with ReadOnlyDb(evidence_dir / "queue.sqlite") as db:
+            queue_items = db.rows("queue") if "queue" in db.tables() else None
+    except sqlite3.Error:
+        queue_items = None
     checks = [
         check_duration(events, min_hours),
         check_heartbeats(events, max_heartbeat_gap),

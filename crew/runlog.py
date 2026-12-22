@@ -108,6 +108,13 @@ def evidence_dir_for(run_dir) -> Path:
     return nested if nested.is_dir() else run_dir
 
 
+_TABLE_QUERIES = {
+    "queue": "SELECT * FROM queue ORDER BY rowid",
+    "receipts": "SELECT * FROM receipts ORDER BY rowid",
+    "attempts": "SELECT * FROM attempts ORDER BY rowid",
+}
+
+
 class ReadOnlyDb:
     """Read-only SQLite access to a run's queue database.
 
@@ -116,7 +123,7 @@ class ReadOnlyDb:
     """
 
     def __init__(self, db_path):
-        self.path = Path(db_path)
+        self.path = Path(db_path).expanduser()
         self._conn = None
         if self.path.is_file():
             try:
@@ -134,17 +141,19 @@ class ReadOnlyDb:
         if self._conn is None:
             return set()
         try:
-            rows = self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-            return {row["name"] for row in rows}
+            rows = self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         except sqlite3.Error:
+            self.close()  # unreadable database: report it as unavailable
             return set()
+        return {row["name"] for row in rows}
 
     def rows(self, table: str) -> list:
-        """All rows of ``table`` as dicts; ``[]`` if the table is absent."""
-        if table not in self.tables():
+        """All rows of a supported table; empty if absent."""
+        query = _TABLE_QUERIES.get(table)
+        if query is None or table not in self.tables():
             return []
         try:
-            return [dict(r) for r in self._conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+            return [dict(row) for row in self._conn.execute(query)]
         except sqlite3.Error:
             return []
 
@@ -164,11 +173,17 @@ class ReadOnlyDb:
 def load_verdicts(evidence_dir) -> dict:
     """Load ``verdict-*.json`` files keyed by their inner ``issue_key``."""
     verdicts = {}
-    directory = Path(evidence_dir)
+    directory = Path(evidence_dir).resolve()
     if not directory.is_dir():
         return verdicts
     for path in sorted(directory.glob("verdict-*.json")):
-        data = read_json(path)
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not resolved.is_relative_to(directory):
+            continue
+        data = read_json(resolved)
         if data and isinstance(data.get("issue_key"), str) and data["issue_key"]:
             verdicts[data["issue_key"]] = data
     return verdicts
@@ -177,15 +192,15 @@ def load_verdicts(evidence_dir) -> dict:
 def find_paid_ledger(run_dir, explicit=None):
     """Locate the paid spend ledger; returns ``(path or None, data or None)``.
 
-    Search order: ``explicit`` path, ``<run-dir>``, then the run's evidence
+    Without an explicit path, search ``<run-dir>``, then the run's evidence
     directory. Parent directories are not searched, so another run's ledger
     can never be attributed to this run.
     """
+    if explicit is not None:
+        path = Path(explicit).expanduser()
+        return path, read_json(path)
     run_dir = Path(run_dir)
-    candidates = []
-    if explicit:
-        candidates.append(Path(explicit))
-    candidates += [
+    candidates = [
         run_dir / PAID_LEDGER_NAME,
         evidence_dir_for(run_dir) / PAID_LEDGER_NAME,
     ]
