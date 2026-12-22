@@ -47,18 +47,10 @@ cd ~/nightshift/repos/nightshift-crew && git checkout main && git pull
 export RUN=omega/.runs/night-20261221-v2 E=evidence/night-20261221-v2
 ```
 
-- [ ] **Confirm which Fixer ran overnight.** The default on `main` is OpenCode,
-      then Codex, then a capped paid model. Tirion runs only when
-      `NIGHTSHIFT_FIXER_BACKEND=tirion` is set. The morning report says
-      `not recorded`. Check the launch command and the saved agent logs:
-
-  ```bash
-  find "$RUN/workspaces" -name '*-stdout.log' -exec head -n 3 {} +
-  ```
-
-  Scene 4 says OpenCode with Codex as backup. Correct that line if the logs
-  show something else.
-- [ ] **Merge the corrected README Fixer description to `main`.** Leave its test
+- [x] **Confirm which Fixer ran overnight.** OpenCode made all 21 attempts. Each
+      saved agent log holds one plain-text answer: Tirion would have written
+      JSON, and a fallback to Codex would have added section headers.
+- [x] **Merge the corrected README Fixer description to `main`.** Leave its test
       count at 170; Tirion corrects it to 237 on camera in scene 2.
 - [ ] `python3 -m pytest -q` ends with `237 passed`.
 - [ ] The validator command in scene 5 ends with `RESULT: PASS`.
@@ -141,8 +133,8 @@ sed -n '/^## Summary/,/^## Timeline/p' $E/night-timeline-2026-12-22.md
 ```
 
 > Omega runs the four roles. The Watcher polls SonarQube. The Fixer edits an
-> isolated clone; overnight that was OpenCode, with Codex as backup. The Verifier
-> is plain Python, not a model. It checks the diff and reruns the tests. Then the
+> isolated clone; overnight, that was OpenCode on a free model. The Verifier is
+> plain Python, not a model. It checks the diff and reruns the tests. Then the
 > Reporter updates the report. This first cycle took 37 seconds.
 >
 > The run lasted 7.24 hours, with 425 heartbeats. It verified twelve fixes in the
@@ -192,14 +184,18 @@ npm run -s drill:gap 2>/dev/null | jq "$F"
 
 ### Scene 7 · 2:20–2:45 · The failure, and the close
 
-**Screen:** the failed row under "Needs a human", then the repository page. Stay
-at the top of the README.
+**Screen:** the failed row under "Needs a human", then the `pyproject.toml` fix,
+then the repository page. Stay at the top of the README.
+
+```bash
+git -C "$RUN/workspaces/7b147bbf-9308-4940-923c-18c9ebddf06f/requests" diff -- pyproject.toml
+```
 
 > Back to the report. After one change in Requests, 603 tests passed instead of
 > 619. The Verifier failed it, and it's the first item I see. Verified has limits
-> too: most of these fixes are in workflow files the tests don't cover. So a
-> person reviews every one before it merges. The code and last night's evidence
-> are on GitHub. Thanks for watching.
+> too. This fix pins every dependency in Requests to an exact version. The tests
+> pass, but I wouldn't ship that in a library. So a person reviews every fix. The
+> code and last night's evidence are on GitHub. Thanks for watching.
 
 ## Where each number comes from
 
@@ -207,7 +203,8 @@ at the top of the README.
 | --- | --- |
 | 20 verified, 1 failed, 3 queued, 0 merged | Morning report, Counts |
 | 603 against a baseline of 619 | Morning report, Verifier evidence |
-| 18 of the 20 verified fixes are not in Python files | Morning report, Verifier evidence |
+| OpenCode made every overnight attempt | 21 `*-stdout.log` files under the run's `workspaces/` folder |
+| One verified fix pins every Requests dependency | Agent log and diff for `AaKEAEwlt2AyMdm2-5Qz` |
 | 7.24 hours, 84 cycles, 425 heartbeats, 0 resumes | Night timeline, Summary |
 | First cycle took 37 seconds | Night timeline, cycle 1: 05:42:53 to 05:43:30 UTC |
 | 12 fixes in the first hour, reset at 7 AM ET | Night timeline, cycles 1–12 and 76; `max_issues_per_night` in `config/safety.json` |
@@ -219,7 +216,7 @@ at the top of the README.
 
 | Don't say | Why |
 | --- | --- |
-| "Tirion fixed 20 issues overnight" | The default overnight Fixer was OpenCode, then Codex |
+| "Tirion fixed 20 issues overnight" | OpenCode made all 21 overnight attempts |
 | "20 issues fixed" or "resolved" | They're verified local changes; the forks' Sonar issues are still open |
 | "The overnight run survived a crash" | It had 0 resumes; the drills are separate and use fixtures |
 | "The Fixer runs the tests" | Only the Verifier runs them |
