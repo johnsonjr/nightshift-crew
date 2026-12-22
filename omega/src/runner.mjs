@@ -208,7 +208,12 @@ export async function runNightshift(options) {
         const result = await adapter({
           cwd: options.crewDir, config: options.config, db: paths.db, evidenceDir: paths.evidenceDir,
           env: {
-            PATH: process.env.PATH, HOME: paths.home, PYTHONDONTWRITEBYTECODE: '1',
+            PATH: process.env.PATH, HOME: paths.home,
+            ...(role === 'fixer' && process.env.HOME ? { NIGHTSHIFT_HOST_HOME: process.env.HOME } : {}),
+            ...Object.fromEntries(['NIGHTSHIFT_OPENROUTER_MODEL', 'NIGHTSHIFT_PAID_CAP_USD',
+              'NIGHTSHIFT_PAID_RESERVE_USD', 'NIGHTSHIFT_PAID_LEDGER', 'NIGHTSHIFT_FIXER_BACKEND']
+              .filter((key) => role === 'fixer' && process.env[key])
+              .map((key) => [key, process.env[key]])), PYTHONDONTWRITEBYTECODE: '1',
             PYTEST_ADDOPTS: '-p no:cacheprovider',
             ...(role === 'watcher' && process.env.SONAR_TOKEN ? { SONAR_TOKEN: process.env.SONAR_TOKEN } : {}),
           },
