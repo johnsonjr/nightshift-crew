@@ -7,7 +7,7 @@ A solo Apache-2.0 entry for the **WeMakeDevs Night Shift Hackathon** (WeMakeDevs
 ```mermaid
 flowchart LR
     subgraph Omega["@future-agi/omega@1.4.2"]
-        W["Watcher"] --> F["Fixer (Tirion)"] --> V["Verifier"] --> R["Reporter"]
+        W["Watcher"] --> F["Fixer (OpenCode, then Codex)"] --> V["Verifier"] --> R["Reporter"]
     end
     SQ["SonarQube Cloud"] --> W
     DB[("SQLite-authoritative crash recovery")] <-->|"Queue, attempts, verdict reservations"| Omega
@@ -17,11 +17,11 @@ flowchart LR
 ```
 
 - **Watcher** polls unresolved findings for the two forks and filters them through [the safety config](config/safety.json). The policy rejects blocker issues and allows all rule prefixes with the current empty prefix list. Unique issue keys deduplicate admissions.
-- **Fixer** invokes headless Tirion on a per-issue branch in an isolated clone from local `main`. A nonempty, in-scope diff advances to `tests_run`, the queue state that makes a candidate eligible for verification.
+- **Fixer** runs a headless coding agent on a per-issue branch in an isolated clone from local `main`. It tries OpenCode first, then Codex, then a paid DeepSeek model through OpenRouter, moving on only when the previous agent leaves no diff. Setting `NIGHTSHIFT_FIXER_BACKEND=tirion` uses Tirion instead. A nonempty, in-scope diff advances to `tests_run`, the queue state that makes a candidate eligible for verification.
 - **Verifier** checks the single-file diff for suppression markers and runs the target's pytest suite. It writes a JSON verdict and records `verified` or `failed`. The runner produces local candidates for human review. PR publication and merging are manual.
 - **Reporter** writes or refreshes one Markdown report per UTC day with queue counts, items needing human attention, and verdict evidence.
 
-The runner persists B21 admission and attempt counts across restarts. Both caps reset at noon UTC. Provider errors can trigger persisted backoff, and the runner has no paid fallback route. JSONL heartbeats include the active role, queue counts, and a checkpoint reference when available.
+The runner persists B21 admission and attempt counts across restarts. Both caps reset at noon UTC. Provider errors can trigger persisted backoff. The runner's own budget allows no paid fallback. The Fixer's paid step has a separate hard cap, `NIGHTSHIFT_PAID_CAP_USD`, which defaults to $9.00; set it to `0` to turn paid calls off. JSONL heartbeats include the active role, queue counts, and a checkpoint reference when available.
 
 ## Crash-recovery guarantees
 
@@ -55,7 +55,7 @@ The Omega suite has **12 tests**. `npm run drill` exercises the Fixer-in-flight 
 
 The commands below assume clean local forks named `click` and `requests` under `$HOME/nightshift/repos`, each with a local `main` branch. Put their test environments under `$HOME/nightshift/venvs` so the runner can link them into its private home. The Verifier uses each target's `bin/python -m pytest -q` and requires a zero exit code and at least **2,681** passing tests for Click or **619** for Requests. The test environments should import the code from the candidate checkout when pytest runs there.
 
-Supply credentials through environment variables. The runner passes `SONAR_TOKEN` to Watcher when set. For live fixing, `tirion` must be on `PATH` and its `nvidia-free` profile must work under the runner's isolated `HOME`. This revision drops `NVIDIA_API_KEY` from the child environment, so parent-shell credential setup is insufficient for the live Fixer. The suites and crash drills require no credentials.
+Supply credentials through environment variables. The runner passes `SONAR_TOKEN` to Watcher when set. For live fixing, the default Fixer expects `opencode` and `codex` in `/opt/homebrew/bin`, already logged in under your own `HOME`. To use Tirion instead, set `NIGHTSHIFT_FIXER_BACKEND=tirion`, put `tirion` on `PATH` and set up its `nvidia-free` profile. The runner doesn't pass provider API keys such as `NVIDIA_API_KEY` to the Fixer, so each agent needs its own stored login. The suites and crash drills require no credentials.
 
 Run this command from `omega/` after `npm ci`.
 
@@ -77,9 +77,9 @@ From `omega/`, follow live events with `tail -f state/events.jsonl` once the fil
 
 ## Build and verification disclosure
 
-- **Tirion** is the live Fixer agent. Tirion authored Chunk 2B (S8706/S8707) using `nvidia/nemotron-3.5-lightning-30b-a3b` on NVIDIA's free tier. The checked-in [Fixer command](crew/fixer.py) uses the `nvidia-free` profile with `z-ai/glm-5.3-flash`.
-- **Codex** (`gpt-6.2-sol`) accelerated build chunks 2C–2E, 3D, and Omega 4C–5C.
-- **OpenCode** (`opencode/deepseek-v4.1-flash-free`) served as the independent, read-only build verifier. The builder never verifies its own work. During orchestration, the [Python Verifier](crew/verifier.py) handles diff and test checks.
+- **Tirion** wrote the core of the crew: the queue, Watcher, first Fixer, Verifier and Reporter. Those commits carry a `Tirion-Session` trailer. Tirion also authored Chunk 2B (S8706/S8707) using `nvidia/nemotron-3.5-lightning-30b-a3b` on NVIDIA's free tier. It was the original live Fixer and is still available as an [optional backend](crew/fixer.py), using the `nvidia-free` profile with `z-ai/glm-5.3-flash`.
+- **Codex** (`gpt-6.2-sol`) accelerated build chunks 2C–2E, 3D, and Omega 4C–5C. It is also the live Fixer's second choice.
+- **OpenCode** (`opencode/deepseek-v4.1-flash-free`) served as the independent, read-only build verifier. The builder never verifies its own work. Since [PR #16](https://github.com/johnsonjr/nightshift-crew/pull/16), it is also the live Fixer's first choice. During orchestration, the [Python Verifier](crew/verifier.py) handles diff and test checks.
 - **SonarQube Cloud** gates `main`. Its latest available `main` analysis was for `0f00b5c` and reported **Quality Gate OK** and **0 open issues**. The Omega integration PR also passed SonarCloud Code Analysis. [Main dashboard](https://sonarqube.us/dashboard?id=johnsonjr_nightshift-crew&branch=main) · [Omega integration PR analysis](https://sonarqube.us/dashboard?id=johnsonjr_nightshift-crew&pullRequest=13)
 
 ## Evidence and demo
