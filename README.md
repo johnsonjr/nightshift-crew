@@ -1,28 +1,95 @@
 # nightshift-crew
 
-nightshift-crew is an autonomous multi-agent crew (Omega) that fixes real SonarQube
-issues overnight on forks of [pallets/click](https://github.com/pallets/click) and
-[psf/requests](https://github.com/psf/requests). Tirion acts as the main code writer,
-an independent Verifier reviews every change, and a SonarQube PR quality gate must pass
-before any fix is merged.
+A solo Apache-2.0 entry for the **WeMakeDevs Night Shift Hackathon** (WeMakeDevs × Sonar × Future AGI). The crew polls SonarQube Cloud for open findings, prepares local fixes, verifies them, and writes a morning report for [johnsonjr/click](https://github.com/johnsonjr/click) (upstream [pallets/click](https://github.com/pallets/click)) and [johnsonjr/requests](https://github.com/johnsonjr/requests) (upstream [psf/requests](https://github.com/psf/requests)).
 
 ## Architecture
 
-- **Watcher** — triages SonarQube findings on the target forks and queues fixable issues.
-- **Fixer** — drives Tirion to produce the code changes for each queued issue.
-- **Verifier** — independently reviews each proposed fix before it goes to the gate.
-- **Reporter** — records outcomes and reports on the overnight run.
+```mermaid
+flowchart LR
+    subgraph Omega["@future-agi/omega@1.4.2"]
+        W["Watcher"] --> F["Fixer (Tirion)"] --> V["Verifier"] --> R["Reporter"]
+    end
+    SQ["SonarQube Cloud"] --> W
+    DB[("SQLite-authoritative crash recovery")] <-->|"Queue, attempts, verdict reservations"| Omega
+    B["B21 nightly budget<br/>12 admissions, 12 attempts<br/>paidFallback: false"] --> Omega
+    Omega --> H["Live JSONL heartbeats<br/>events.jsonl"]
+    R --> M["Morning report"]
+```
 
-## How to run
+- **Watcher** polls unresolved findings for the two forks and filters them through [the safety config](config/safety.json). The policy rejects blocker issues and allows all rule prefixes with the current empty prefix list. Unique issue keys deduplicate admissions.
+- **Fixer** invokes headless Tirion on a per-issue branch in an isolated clone from local `main`. A nonempty, in-scope diff advances to `tests_run`, the queue state that makes a candidate eligible for verification.
+- **Verifier** checks the single-file diff for suppression markers and runs the target's pytest suite. It writes a JSON verdict and records `verified` or `failed`. The runner produces local candidates for human review. PR publication and merging are manual.
+- **Reporter** writes or refreshes one Markdown report per UTC day with queue counts, items needing human attention, and verdict evidence.
 
-Setup instructions land with the crew scaffold.
+The runner persists B21 admission and attempt counts across restarts. Both caps reset at noon UTC. Provider errors can trigger persisted backoff, and the runner has no paid fallback route. JSONL heartbeats include the active role, queue counts, and a checkpoint reference when available.
 
-## Tools
+## Crash-recovery guarantees
 
-- Tirion is the main build tool: it writes the code changes.
-- Omega orchestrates the crew.
-- SonarQube Cloud gates merges via its PR quality gate.
+- **SQLite is authoritative.** Omega resumes the unfinished workflow from its stored checkpoint. If that checkpoint lags SQLite, the runner reconciles from the queue and the saved attempt. A valid preserved diff can go straight to verification. An interrupted attempt without a valid candidate is marked `failed`. If verification was already reserved, the runner recovers a matching saved verdict or marks the item `failed`.
+- **SIGKILL and orphan cleanup.** The in-flight drill kills Omega, detects the surviving Fixer process group, and kills that group before restarting. The runner checks recorded child groups and defers work while a group remains alive.
+- **Zero duplicate Fixer or Verifier runs and zero failed-item reattempts in both drills.** The checkpoint-gap drill kills Omega after the Fixer result is persisted in SQLite and before Omega checkpoints it. On resume, the saved candidate goes through Verifier once. The in-flight fixture has no valid candidate and ends as `failed`.
+
+## Judge rerun instructions
+
+### Python suite
+
+From the repo root, with Python 3 and pytest installed. This checkout has **170 tests**.
+
+```bash
+pytest -q
+```
+
+### Omega suite and crash drills
+
+Use Node.js 24 or newer with built-in `node:sqlite`, plus Python 3 and Git on a POSIX host. Run these commands from the repo root.
+
+```bash
+cd omega && npm ci && npm test
+npm run drill
+npm run drill:gap
+```
+
+The Omega suite has **12 tests**. `npm run drill` exercises the Fixer-in-flight SIGKILL. `npm run drill:gap` exercises the after-Fixer-persist checkpoint gap. Both drills use deterministic Python CLI fixtures with zero model calls and write `drill-result.json` in their generated state directories under `omega/.runs/`.
+
+### Overnight orchestrator
+
+The commands below assume clean local forks named `click` and `requests` under `$HOME/nightshift/repos`, each with a local `main` branch. Put their test environments under `$HOME/nightshift/venvs` so the runner can link them into its private home. The Verifier uses each target's `bin/python -m pytest -q` and requires a zero exit code and at least **2,681** passing tests for Click or **619** for Requests. The test environments should import the code from the candidate checkout when pytest runs there.
+
+Supply credentials through environment variables. The runner passes `SONAR_TOKEN` to Watcher when set. For live fixing, `tirion` must be on `PATH` and its `nvidia-free` profile must work under the runner's isolated `HOME`. This revision drops `NVIDIA_API_KEY` from the child environment, so parent-shell credential setup is insufficient for the live Fixer. The suites and crash drills require no credentials.
+
+Run this command from `omega/` after `npm ci`.
+
+```bash
+npm start -- \
+  --crew-dir .. \
+  --config ../config/safety.json \
+  --repos-root "$HOME/nightshift/repos" \
+  --venvs-root "$HOME/nightshift/venvs" \
+  --state-dir state \
+  --poll-ms 300000 \
+  --heartbeat-ms 60000 \
+  --allow-free-fixer
+```
+
+`--allow-free-fixer` enables live Fixer calls once provider authentication is available. Omit it to run without live fixes. Omit `--cycles` for continuous polling, or use `--cycles 1` for one cycle. `--run-id` is optional and defaults to a generated UUID. The state directory must stay inside `omega/`. To resume, rerun with the same state directory after any surviving child group has exited.
+
+From `omega/`, follow live events with `tail -f state/events.jsonl` once the file exists. Reports land in `state/home/nightshift/evidence/morning-report-<YYYY-MM-DD>.md` with the UTC date in the filename.
+
+## Build and verification disclosure
+
+- **Tirion** is the live Fixer agent. Tirion authored Chunk 2B (S8706/S8707) using `nvidia/nemotron-3.5-lightning-30b-a3b` on NVIDIA's free tier. The checked-in [Fixer command](crew/fixer.py) uses the `nvidia-free` profile with `z-ai/glm-5.3-flash`.
+- **Codex** (`gpt-6.2-sol`) accelerated build chunks 2C–2E, 3D, and Omega 4C–5C.
+- **OpenCode** (`opencode/deepseek-v4.1-flash-free`) served as the independent, read-only build verifier. The builder never verifies its own work. During orchestration, the [Python Verifier](crew/verifier.py) handles diff and test checks.
+- **SonarQube Cloud** gates `main`. Its latest available `main` analysis was for `0f00b5c` and reported **Quality Gate OK** and **0 open issues**. The Omega integration PR also passed SonarCloud Code Analysis. [Main dashboard](https://sonarqube.us/dashboard?id=johnsonjr_nightshift-crew&branch=main) · [Omega integration PR analysis](https://sonarqube.us/dashboard?id=johnsonjr_nightshift-crew&pullRequest=13)
+
+## Evidence and demo
+
+| Artifact | Status |
+| --- | --- |
+| 6+ hour unattended run log | Pending overnight qualifying run |
+| Sample morning report | Pending overnight qualifying run |
+| Demo video link | Pending overnight qualifying run |
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+[Apache-2.0](LICENSE)
