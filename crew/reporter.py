@@ -1,8 +1,7 @@
 """Reporter: summarize the overnight work queue into a morning report.
 
-Only the Python standard library is used. Persistence goes through
-``crew.queue.WorkQueue``; the containment barrier for writing goes through
-``crew.fixer._write_text``. The Reporter reads the persisted queue and the
+Only the Python standard library is used. The CLI opens the persisted queue
+read-only. The Reporter reads the queue and the
 Verifier's verdict evidence (``verdict-*.json``) and writes one deterministic
 markdown report per UTC day — ``morning-report-<YYYY-MM-DD>.md`` — inside
 the evidence directory. It never merges, never pushes, never commits and
@@ -12,26 +11,28 @@ never touches the network.
 import argparse
 import json
 import os
+import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from crew.fixer import _get, _write_text
-from crew.queue import STATUSES, WorkQueue
+from crew.queue import STATUSES
 
 #: Statuses whose items still need a human decision or action, in report
 #: order (most urgent first).
 NEEDS_HUMAN_STATUSES = ("failed", "attempted", "tests_run", "verified", "pr_opened")
 
-#: One-line next action per needs-human status.
 _NEXT_ACTION = {
-    "failed": "inspect the failed checks and rerun the fixer or fix the issue by hand",
-    "attempted": "inspect the fixer run logs and requeue the item",
-    "tests_run": "run the Verifier on this item",
-    "pr_opened": "wait for the SonarQube PR quality gate, then run the Verifier",
-    "verified": "review the fix and merge the PR",
+    "failed": "Inspect the cause and preserved evidence. No automatic retry.",
+    "attempted": "Investigate interrupted work before any disposition.",
+    "tests_run": "Independent verification pending.",
+    "verified": "Review local evidence and confirm PR/gate state.",
+    "pr_opened": "Inspect the actual PR and its current Sonar analysis.",
+    "rejected": "Review the recorded rejection rationale if appropriate.",
 }
 
 
@@ -71,19 +72,22 @@ def load_verdicts(evidence_dir):
     """Load ``verdict-*.json`` evidence files into a dict.
 
     Files are keyed by the ``issue_key`` stored *inside* each JSON (the
-    filename is only a hint). A file is skipped and counted when it cannot
-    be parsed as JSON, is not a JSON object, or has no non-empty string
-    ``issue_key``. Returns ``(verdicts, skipped)`` where ``verdicts`` maps
-    issue_key -> parsed verdict dict and ``skipped`` counts the malformed
-    files. A missing directory yields ``({}, 0)``.
+    filename is only a hint). Files outside the resolved evidence directory
+    and files without a valid JSON object and non-empty string ``issue_key``
+    are skipped. Returns ``(verdicts, skipped)``, with verdicts keyed by issue
+    and the count of skipped files. A missing directory yields ``({}, 0)``.
     """
     verdicts = {}
     skipped = 0
-    directory = Path(evidence_dir)
+    directory = Path(evidence_dir).resolve()
     for path in sorted(directory.glob("verdict-*.json")):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            resolved = path.resolve()
+            if not resolved.is_relative_to(directory):
+                skipped += 1
+                continue
+            data = json.loads(resolved.read_text(encoding="utf-8"))
+        except (OSError, RuntimeError, ValueError):
             skipped += 1
             continue
         if not isinstance(data, dict):
@@ -102,7 +106,12 @@ _ITEM_HEADER = (
 )
 
 _HUMAN_HEADER = (
-    "| Status | Issue | Repo | File:line | Rule | Message | Next action |\n"
+    "| Status | Issue | Repo | File:line | Rule | Message | Reason | Next action |\n"
+    "| --- | --- | --- | --- | --- | --- | --- | --- |"
+)
+
+_REJECTED_HEADER = (
+    "| Issue | Repo | File:line | Rule | Message | Reason | Next action |\n"
     "| --- | --- | --- | --- | --- | --- | --- |"
 )
 
@@ -131,24 +140,43 @@ def _counts_table(counts) -> str:
     return "\n".join(lines)
 
 
-def _needs_human_section(items_by_status) -> str:
+def _failed_checks(verdict) -> list:
+    checks = verdict.get("checks")
+    if not isinstance(checks, dict):
+        return []
+    return [name for name, passed in checks.items() if passed is False]
+
+
+def _recorded_reason(item, status, verdicts) -> str:
+    issue_key = _get(item, "issue_key")
+    verdict = verdicts.get(issue_key, {})
+    if verdict.get("issue_key") == issue_key and verdict.get("status", status) == status:
+        reason = verdict.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            return reason.strip()
+        if status == "failed":
+            failed = _failed_checks(verdict)
+            if failed:
+                return f"Failed verifier checks: {', '.join(failed)}"
+    return "reason unavailable"
+
+
+def _action_row(item, status, verdicts) -> str:
+    reason = ""
+    if status in ("failed", "rejected"):
+        reason = _recorded_reason(item, status, verdicts)
+    return f"{_item_row(item)} {_escape_text(reason)} | {_NEXT_ACTION[status]} |"
+
+
+def _needs_human_section(items_by_status, verdicts) -> str:
     """Rows for every needs-human status in ``NEEDS_HUMAN_STATUSES`` order.
 
-    Each row carries the item's repo, file:line, rule, message and a
-    one-line next action. Returns ``None`` when nothing needs a human.
+    Failed rows include a reason. Each row includes a one-line next action.
     """
     rows = []
     for status in NEEDS_HUMAN_STATUSES:
         for item in items_by_status.get(status, []):
-            rows.append(
-                f"| {status} "
-                f"| {_escape_text(_get(item, 'issue_key'))} "
-                f"| {_escape_text(_get(item, 'repo'))} "
-                f"| {_escape_text(_location(item))} "
-                f"| {_escape_text(_get(item, 'rule'))} "
-                f"| {_escape_text(_get(item, 'message'))} "
-                f"| {_escape_text(_NEXT_ACTION.get(status, 'review manually'))} |"
-            )
+            rows.append(f"| {status} {_action_row(item, status, verdicts)}")
     if not rows:
         return "None"
     return "\n".join([_HUMAN_HEADER] + rows)
@@ -161,6 +189,13 @@ def _item_table(items) -> str:
     return "\n".join([_ITEM_HEADER] + [_item_row(item) for item in items])
 
 
+def _rejected_section(items, verdicts) -> str:
+    if not items:
+        return "None"
+    rows = [_action_row(item, "rejected", verdicts) for item in items]
+    return "\n".join([_REJECTED_HEADER] + rows)
+
+
 def _verifier_evidence_section(verdicts) -> str:
     """One row per verdict (issue keys sorted): passed, baseline, failed checks.
 
@@ -171,8 +206,7 @@ def _verifier_evidence_section(verdicts) -> str:
     lines = [_EVIDENCE_HEADER]
     for key in sorted(verdicts):
         verdict = verdicts[key]
-        checks = verdict.get("checks") or {}
-        failed = [name for name, ok in checks.items() if not ok]
+        failed = _failed_checks(verdict)
         lines.append(
             f"| {_escape_text(key)} "
             f"| {_escape_text(verdict.get('repo', ''))} "
@@ -196,9 +230,10 @@ def render_report(items, verdicts, generated_at) -> str:
     ``queue.STATUSES``, a ``Needs a human`` section (failed, attempted,
     tests_run, verified, pr_opened — each row with repo, file:line, rule,
     message and a one-line next action), ``Done`` for merged items,
-    ``Still queued``, ``Rejected`` with messages and ``Verifier evidence``
+    ``Still queued``, ``Rejected`` with next actions, and ``Verifier evidence``
     (passed / baseline / failed checks per verdict). Empty sections render
-    ``None``. All item text is escaped so pipes and newlines can never
+    ``None``. Failed and rejected rows include reasons from matching verdicts
+    when available. All item text is escaped so pipes and newlines can never
     forge report rows; identical inputs always produce identical output.
     """
     items_by_status = {status: [] for status in STATUSES}
@@ -219,7 +254,7 @@ def render_report(items, verdicts, generated_at) -> str:
         "",
         "## Needs a human",
         "",
-        _needs_human_section(items_by_status),
+        _needs_human_section(items_by_status, verdicts),
         "",
         "## Done",
         "",
@@ -231,7 +266,7 @@ def render_report(items, verdicts, generated_at) -> str:
         "",
         "## Rejected",
         "",
-        _item_table(items_by_status["rejected"]),
+        _rejected_section(items_by_status["rejected"], verdicts),
         "",
         "## Verifier evidence",
         "",
@@ -252,23 +287,28 @@ def write_report(queue, evidence_dir) -> dict:
     nothing is written — the same containment barrier the fixer's evidence
     writer enforces. Returns ``{'report_path', 'report_name',
     'generated_at', 'verdicts_loaded', 'verdicts_skipped', 'counts'}``
-    where ``counts`` is :meth:`WorkQueue.counts_by_status` (every known
-    status always present).
+    with counts for every known status from the items used in the report.
     """
-    directory = Path(evidence_dir)
+    return _write_report(queue.all_items(), evidence_dir)
+
+
+def _write_report(items, evidence_dir) -> dict:
+    directory = Path(evidence_dir).resolve()
     verdicts, skipped = load_verdicts(directory)
 
-    items = queue.all_items()
     generated_at = _now()
-    report_date = datetime.now(timezone.utc).date().isoformat()
+    report_date = generated_at[:10]
     report_path = directory / f"morning-report-{report_date}.md"
     content = render_report(items, verdicts, generated_at)
 
-    root = directory.resolve()
-    resolved = report_path.resolve()
-    if not resolved.is_relative_to(root):
-        raise ValueError(f"refusing to write {report_path!r} outside {root!r}")
     _write_text(report_path, content, directory)
+    resolved = report_path.resolve()
+
+    counts = dict.fromkeys(STATUSES, 0)
+    for item in items:
+        status = _get(item, "status")
+        if status in counts:
+            counts[status] += 1
 
     return {
         "report_path": str(resolved),
@@ -276,8 +316,23 @@ def write_report(queue, evidence_dir) -> dict:
         "generated_at": generated_at,
         "verdicts_loaded": len(verdicts),
         "verdicts_skipped": skipped,
-        "counts": queue.counts_by_status(),
+        "counts": counts,
     }
+
+
+def _read_queue(db_path) -> list:
+    path = Path(db_path).expanduser()
+    if ".." in path.parts:
+        raise ValueError(f"refusing to open db {db_path!r}: '..' path component")
+    root = (Path.home() / "nightshift" / "evidence").resolve()
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"refusing to open db {db_path!r} outside {root!r}")
+
+    with closing(sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("SELECT * FROM queue ORDER BY created_at ASC, rowid ASC")
+        return [dict(row) for row in rows]
 
 
 def main():
@@ -292,11 +347,7 @@ def main():
     )
     args = parser.parse_args()
 
-    queue = WorkQueue(args.db)
-    try:
-        summary = write_report(queue, args.evidence_dir)
-    finally:
-        queue.close()
+    summary = _write_report(_read_queue(args.db), args.evidence_dir)
     print(json.dumps(summary))
 
 

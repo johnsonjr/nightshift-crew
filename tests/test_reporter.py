@@ -1,7 +1,7 @@
 """Tests for the Reporter (no network, no subprocesses, no real verdict runs)."""
 
 import json
-import re
+import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -87,6 +87,15 @@ class TestLoadVerdicts:
         assert verdicts == {}
         assert skipped == 0
 
+    def test_skips_verdict_symlink_outside_evidence_directory(self, tmp_path):
+        evidence = tmp_path / "evidence"
+        evidence.mkdir()
+        outside = tmp_path / "verdict-CLICK-1.json"
+        outside.write_text(json.dumps({"issue_key": "CLICK-1"}), encoding="utf-8")
+        (evidence / outside.name).symlink_to(outside)
+
+        assert load_verdicts(evidence) == ({}, 1)
+
 
 class TestRenderReport:
     def test_empty_queue_renders_zero_counts_and_none_sections(self):
@@ -153,6 +162,88 @@ class TestRenderReport:
         assert "| failed | CLICK-1 | johnsonjr/requests | requests/sessions.py:7 " \
                "| python:S2245 | Use a secure random generator |" in body
 
+    @pytest.mark.parametrize(("status", "heading", "action"), [
+        ("failed", "Needs a human",
+         "Inspect the cause and preserved evidence. No automatic retry."),
+        ("attempted", "Needs a human",
+         "Investigate interrupted work before any disposition."),
+        ("tests_run", "Needs a human", "Independent verification pending."),
+        ("verified", "Needs a human", "Review local evidence and confirm PR/gate state."),
+        ("pr_opened", "Needs a human", "Inspect the actual PR and its current Sonar analysis."),
+        ("rejected", "Rejected", "Review the recorded rejection rationale if appropriate."),
+    ])
+    def test_each_status_has_the_exact_next_action(self, status, heading, action):
+        item = make_item()
+        item.status = status
+        report = render_report([item], {}, GENERATED_AT)
+
+        row = next(line for line in section(report, heading).splitlines() if "| CLICK-1 |" in line)
+        assert row.split("|")[-2].strip() == action
+        assert section(report, "Done").strip() == "None"
+
+    def test_reasons_follow_the_recorded_issue_key(self, tmp_path):
+        failed = make_item("CLICK-FAIL")
+        failed.status = "failed"
+        rejected = make_item("CLICK-REJECT")
+        rejected.status = "rejected"
+        missing = make_item("CLICK-MISSING")
+        missing.status = "failed"
+        inconclusive = make_item("CLICK-INCONCLUSIVE")
+        inconclusive.status = "rejected"
+        evidence = {
+            "verdict-CLICK-FAIL.json": {
+                "issue_key": rejected.issue_key, "status": "rejected",
+                "reason": "Recorded | rationale\nsecond line",
+            },
+            "verdict-CLICK-REJECT.json": {
+                "issue_key": failed.issue_key,
+                "checks": {"tests_pass": False, "diff_nonempty": True},
+            },
+            "verdict-CLICK-MISSING.json": {
+                "issue_key": "UNRELATED", "reason": "Unrelated reason",
+                "checks": {"unrelated_check": False},
+            },
+            "verdict-CLICK-INCONCLUSIVE.json": {
+                "issue_key": inconclusive.issue_key,
+                "checks": {"tests_pass": False},
+            },
+        }
+        for name, verdict in evidence.items():
+            (tmp_path / name).write_text(json.dumps(verdict), encoding="utf-8")
+
+        verdicts, skipped = load_verdicts(tmp_path)
+        assert skipped == 0
+        report = render_report([failed, rejected, missing, inconclusive], verdicts, GENERATED_AT)
+        human = section(report, "Needs a human")
+        rejections = section(report, "Rejected")
+        for body, key, reason in (
+            (human, failed.issue_key, "Failed verifier checks: tests_pass"),
+            (human, missing.issue_key, "reason unavailable"),
+            (rejections, rejected.issue_key, "Recorded \\| rationale second line"),
+            (rejections, inconclusive.issue_key, "reason unavailable"),
+        ):
+            row = next(line for line in body.splitlines() if f"| {key} |" in line)
+            assert row.rsplit(" | ", 2)[-2] == reason
+        assert "Unrelated reason" not in human + rejections
+        assert "unrelated_check" not in human + rejections
+
+    @pytest.mark.parametrize("evidence", [
+        {"reason": "  ", "checks": {"tests_pass": True, "diff_nonempty": None}},
+        {"status": "tests_run", "reason": "runner_timeout"},
+        {"issue_key": "OTHER", "reason": "This is another issue's reason"},
+    ])
+    def test_inconclusive_or_mismatched_verdict_cannot_explain_failure(self, evidence):
+        item = make_item()
+        item.status = "failed"
+        verdicts = {item.issue_key: {"issue_key": item.issue_key, **evidence}}
+        report = render_report([item], verdicts, GENERATED_AT)
+
+        row = next(
+            line for line in section(report, "Needs a human").splitlines()
+            if line.startswith("| failed | CLICK-1 |")
+        )
+        assert row.rsplit(" | ", 2)[-2] == "reason unavailable"
+
     def test_verifier_evidence_lists_passed_baseline_and_failed_checks(self):
         verdicts = {
             "CLICK-1": {
@@ -190,7 +281,7 @@ class TestRenderReport:
             line for line in report.splitlines()
             if line.startswith("| CLICK-1")
         )
-        assert len(re.findall(r"(?<!\\)\|", row)) == 6
+        assert row.replace("\\|", "").count("|") == 8
 
     def test_plain_dicts_are_accepted(self):
         items = [{"issue_key": "DICT-1", "repo": "johnsonjr/click",
@@ -261,4 +352,28 @@ class TestWriteReport:
         evidence = tmp_path / "evidence"
         summary = write_report(queue, evidence)
         root = evidence.resolve()
-        assert Path(summary["report_path"]).resolve().is_relative_to(root)
+        assert Path(summary["report_path"]).parent == root
+
+    def test_report_rejects_symlink_outside_evidence_directory(self, queue, tmp_path, monkeypatch):
+        evidence = tmp_path / "evidence"
+        evidence.mkdir()
+        outside = tmp_path / "outside.md"
+        outside.write_text("preserved", encoding="utf-8")
+        (evidence / "morning-report-2026-01-01.md").symlink_to(outside)
+        monkeypatch.setattr(reporter, "_now", lambda: GENERATED_AT)
+
+        with pytest.raises(ValueError, match="outside"):
+            write_report(queue, evidence)
+        assert outside.read_text(encoding="utf-8") == "preserved"
+
+
+def test_reporter_does_not_create_a_missing_database(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    evidence = tmp_path / "nightshift" / "evidence"
+    evidence.mkdir(parents=True)
+    db = evidence / "missing.db"
+    monkeypatch.setattr(sys, "argv", ["reporter.py", "--db", str(db)])
+
+    with pytest.raises(sqlite3.OperationalError, match="unable to open database file"):
+        reporter.main()
+    assert not db.exists()
