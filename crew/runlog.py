@@ -1,0 +1,200 @@
+"""Shared read-only helpers for run-artifact tools (scorecard, timeline, validator).
+
+Only the Python standard library is used. Every reader here opens files
+read-only and tolerates missing or partially written artifacts: a missing
+file yields an empty result, malformed JSON lines are skipped and counted,
+and an unterminated final line in ``events.jsonl`` (a write interrupted by
+a crash) is ignored, matching ``readEvents`` in ``omega/src/runner.mjs``.
+
+An Omega run directory has this layout::
+
+    <run-dir>/events.jsonl
+    <run-dir>/budget.json
+    <run-dir>/home/nightshift/evidence/queue.sqlite
+    <run-dir>/home/nightshift/evidence/verdict-<issue>.json
+    <run-dir>/home/nightshift/evidence/morning-report-<YYYY-MM-DD>.md
+"""
+
+import json
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+#: Evidence directory inside an Omega state directory.
+EVIDENCE_SUBPATH = Path("home") / "nightshift" / "evidence"
+
+#: Paid-fallback spend ledger written by ``crew.fixer``.
+PAID_LEDGER_NAME = "nightshift-paid-ledger.json"
+
+_SAFE_KEY_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def safe_key_fragment(issue_key) -> str:
+    """Same reduction the Fixer applies to evidence filenames and branches."""
+    return _SAFE_KEY_CHARS.sub("-", str(issue_key))
+
+
+def escape_cell(value) -> str:
+    """Make ``value`` safe inside one markdown table cell or line."""
+    text = "" if value is None else str(value)
+    text = text.replace("|", "\\|")
+    for newline in ("\r\n", "\n", "\r"):
+        text = text.replace(newline, " ")
+    return text
+
+
+def parse_timestamp(value):
+    """Parse an ISO-8601 timestamp (``Z`` suffix allowed) into aware UTC.
+
+    Returns ``None`` when the value is not a parseable timestamp.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def read_events(path):
+    """Read ``events.jsonl``.
+
+    Returns ``(events, skipped)`` where ``events`` is a list of dicts in
+    file order and ``skipped`` counts malformed or non-object lines. A
+    missing file yields ``([], 0)``.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return [], 0
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return [], 0
+    lines = text.split("\n")
+    lines.pop()  # trailing "" after final newline, or an unterminated tail
+    events, skipped = [], 0
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            skipped += 1
+            continue
+        if isinstance(entry, dict):
+            events.append(entry)
+        else:
+            skipped += 1
+    return events, skipped
+
+
+def read_json(path):
+    """Return the parsed JSON object at ``path`` or ``None``."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def evidence_dir_for(run_dir) -> Path:
+    """Evidence directory of an Omega run, falling back to the run dir itself."""
+    run_dir = Path(run_dir)
+    nested = run_dir / EVIDENCE_SUBPATH
+    return nested if nested.is_dir() else run_dir
+
+
+class ReadOnlyDb:
+    """Read-only SQLite access to a run's queue database.
+
+    The connection uses ``mode=ro`` so the tool can never modify a live
+    run's state. Tables that do not exist read as empty.
+    """
+
+    def __init__(self, db_path):
+        self.path = Path(db_path)
+        self._conn = None
+        if self.path.is_file():
+            try:
+                conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+                conn.row_factory = sqlite3.Row
+                self._conn = conn
+            except sqlite3.Error:
+                self._conn = None
+
+    @property
+    def available(self) -> bool:
+        return self._conn is not None
+
+    def tables(self) -> set:
+        if self._conn is None:
+            return set()
+        try:
+            rows = self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            return {row["name"] for row in rows}
+        except sqlite3.Error:
+            return set()
+
+    def rows(self, table: str) -> list:
+        """All rows of ``table`` as dicts; ``[]`` if the table is absent."""
+        if table not in self.tables():
+            return []
+        try:
+            return [dict(r) for r in self._conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+        except sqlite3.Error:
+            return []
+
+    def close(self):
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+def load_verdicts(evidence_dir) -> dict:
+    """Load ``verdict-*.json`` files keyed by their inner ``issue_key``."""
+    verdicts = {}
+    directory = Path(evidence_dir)
+    if not directory.is_dir():
+        return verdicts
+    for path in sorted(directory.glob("verdict-*.json")):
+        data = read_json(path)
+        if data and isinstance(data.get("issue_key"), str) and data["issue_key"]:
+            verdicts[data["issue_key"]] = data
+    return verdicts
+
+
+def find_paid_ledger(run_dir, explicit=None):
+    """Locate the paid spend ledger; returns ``(path or None, data or None)``.
+
+    Search order: ``explicit`` path, ``<run-dir>``, then the run's evidence
+    directory. Parent directories are not searched, so another run's ledger
+    can never be attributed to this run.
+    """
+    run_dir = Path(run_dir)
+    candidates = []
+    if explicit:
+        candidates.append(Path(explicit))
+    candidates += [
+        run_dir / PAID_LEDGER_NAME,
+        evidence_dir_for(run_dir) / PAID_LEDGER_NAME,
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate, read_json(candidate)
+    return None, None
+
+
+def write_output(path, content: str) -> None:
+    """Write ``content`` to ``path``."""
+    Path(path).write_text(content, encoding="utf-8")

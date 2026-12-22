@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from crew.fixer import _get, _write_text
 from crew.queue import STATUSES
+from crew.scorecard import build_scorecard
+from crew.scorecard import render_markdown as render_scorecard
 
 #: Statuses whose items still need a human decision or action, in report
 #: order (most urgent first).
@@ -218,7 +220,7 @@ def _verifier_evidence_section(verdicts) -> str:
     return "\n".join(lines)
 
 
-def render_report(items, verdicts, generated_at) -> str:
+def render_report(items, verdicts, generated_at, scorecard=None) -> str:
     """Render the morning report as a deterministic markdown string.
 
     ``items`` is an iterable of queue items (``crew.queue.QueueItem`` or
@@ -235,6 +237,9 @@ def render_report(items, verdicts, generated_at) -> str:
     ``None``. Failed and rejected rows include reasons from matching verdicts
     when available. All item text is escaped so pipes and newlines can never
     forge report rows; identical inputs always produce identical output.
+    When scorecard (a crew.scorecard.build_scorecard dict) is given, a
+    trust ledger and Verifier scorecard section is appended; otherwise the
+    report is unchanged.
     """
     items_by_status = {status: [] for status in STATUSES}
     for item in items:
@@ -273,6 +278,8 @@ def render_report(items, verdicts, generated_at) -> str:
         _verifier_evidence_section(verdicts),
         "",
     ]
+    if scorecard is not None:
+        sections += [render_scorecard(scorecard), ""]
     return "\n".join(sections)
 
 
@@ -292,14 +299,14 @@ def write_report(queue, evidence_dir) -> dict:
     return _write_report(queue.all_items(), evidence_dir)
 
 
-def _write_report(items, evidence_dir) -> dict:
+def _write_report(items, evidence_dir, scorecard=None) -> dict:
     directory = Path(evidence_dir).resolve()
     verdicts, skipped = load_verdicts(directory)
 
     generated_at = _now()
     report_date = generated_at[:10]
     report_path = directory / f"morning-report-{report_date}.md"
-    content = render_report(items, verdicts, generated_at)
+    content = render_report(items, verdicts, generated_at, scorecard)
 
     _write_text(report_path, content, directory)
     resolved = report_path.resolve()
@@ -345,9 +352,21 @@ def main():
         default=os.path.expanduser("~/nightshift/evidence"),
         help="directory holding verdict evidence and reports (default: ~/nightshift/evidence)",
     )
+    parser.add_argument(
+        "--scorecard",
+        action="store_true",
+        help="append the trust ledger and Verifier scorecard (read-only)",
+    )
+    parser.add_argument(
+        "--run-dir",
+        help="Omega run directory whose events.jsonl adds Fixer reason codes to the scorecard",
+    )
     args = parser.parse_args()
 
-    summary = _write_report(_read_queue(args.db), args.evidence_dir)
+    scorecard = None
+    if args.scorecard:
+        scorecard = build_scorecard(args.run_dir, args.db, args.evidence_dir)
+    summary = _write_report(_read_queue(args.db), args.evidence_dir, scorecard)
     print(json.dumps(summary))
 
 
