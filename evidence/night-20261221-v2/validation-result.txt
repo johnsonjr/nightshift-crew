@@ -1,0 +1,7 @@
+Run: /Users/jj/nightshift/repos/nightshift-crew/omega/.runs/night-20261221-v2 (3198 events, 0 malformed lines skipped)
+[PASS] duration: elapsed 7.24 h (required >= 6.00 h), 2026-12-22T05:42:53.987000+00:00 to 2026-12-22T12:57:02.330000+00:00
+[PASS] heartbeats: 425 heartbeats, max gap 109 s (allowed <= 180 s)
+[PASS] no_duplicate_verified: 20 verified outcomes for 20 issue keys
+[PASS] crash_recovery: passing drill /Users/jj/nightshift/repos/nightshift-crew/omega/.runs/omega-j4sd5g/drill-result.json; passing drill /Users/jj/nightshift/repos/nightshift-crew/omega/.runs/omega-4eIpHf/drill-result.json
+[PASS] morning_report: morning-report-2026-12-22.md: all sections present
+RESULT: PASS

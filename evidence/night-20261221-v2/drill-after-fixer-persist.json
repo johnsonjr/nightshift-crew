@@ -1,0 +1,34 @@
+{
+  "pass": true,
+  "case": "after-fixer-persist",
+  "stateDir": ".runs/omega-4eIpHf",
+  "llmCalls": 0,
+  "fixture": "deterministic Python CLI",
+  "omegaPid": 36665,
+  "fixerPid": 36716,
+  "signal": "SIGKILL",
+  "orphanObserved": false,
+  "childGroupClean": true,
+  "originalOmegaRunId": "workflow_run_267da4b7-6009-4b83-a6b1-f7cefc4c5e0a",
+  "resumedOmegaRunId": "workflow_run_267da4b7-6009-4b83-a6b1-f7cefc4c5e0a",
+  "omegaResumeExecutionId": "workflow_run_bb56fbf6-1c7f-4716-8711-8e4d51625344",
+  "checkpoint": {
+    "superstep": 1,
+    "completed": [
+      "input",
+      "watcher"
+    ],
+    "next": [
+      "fixer"
+    ]
+  },
+  "sqliteBefore": "tests_run",
+  "sqliteAfter": "verified",
+  "completedFixerExecutionsRepeated": 0,
+  "completedVerifierExecutionsRepeated": 0,
+  "reattemptedFailedIssues": 0,
+  "extraCrashFixerInvocations": 0,
+  "crashVerifierInvocations": 1,
+  "remainingVerifierInvocations": 1,
+  "trajectoryAssertionsPassed": 7
+}
