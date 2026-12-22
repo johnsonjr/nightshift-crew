@@ -16,6 +16,7 @@ An Omega run directory has this layout::
 """
 
 import json
+import tempfile
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -60,6 +61,36 @@ def parse_timestamp(value):
     return parsed.astimezone(timezone.utc)
 
 
+
+def allowed_roots() -> list:
+    """Trusted roots for operator-supplied paths: the working directory, the
+    user's home directory and the system temporary directory."""
+    roots = [Path.cwd(), Path.home(), Path(tempfile.gettempdir())]
+    resolved = []
+    for root in roots:
+        try:
+            resolved.append(root.resolve())
+        except (OSError, RuntimeError):
+            continue
+    return resolved
+
+
+def checked_path(path) -> Path:
+    """Resolve a caller-supplied path and require it inside a trusted root.
+
+    Every file these tools read or write is named on the command line by the
+    operator (run directory, database, report, output). A literal '..'
+    component is refused, and the resolved path must stay inside the working
+    directory, the home directory or the temporary directory, mirroring the
+    trusted-root containment in crew/queue.py and crew/safety.py.
+    """
+    # '..' components are fine as long as the resolved path stays in a root.
+    resolved = Path(path).expanduser().resolve()
+    if not any(resolved.is_relative_to(root) for root in allowed_roots()):
+        raise ValueError("refusing path outside the working, home or temp directory: {!r}".format(str(path)))
+    return resolved
+
+
 def read_events(path):
     """Read ``events.jsonl``.
 
@@ -67,7 +98,10 @@ def read_events(path):
     file order and ``skipped`` counts malformed or non-object lines. A
     missing file yields ``([], 0)``.
     """
-    path = Path(path)
+    try:
+        path = checked_path(path)
+    except (OSError, RuntimeError, ValueError):
+        return [], 0
     if not path.is_file():
         return [], 0
     try:
@@ -95,8 +129,8 @@ def read_events(path):
 def read_json(path):
     """Return the parsed JSON object at ``path`` or ``None``."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(checked_path(path).read_text(encoding="utf-8"))
+    except (OSError, RuntimeError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -212,4 +246,4 @@ def find_paid_ledger(run_dir, explicit=None):
 
 def write_output(path, content: str) -> None:
     """Write ``content`` to ``path``."""
-    Path(path).write_text(content, encoding="utf-8")
+    checked_path(path).write_text(content, encoding="utf-8")

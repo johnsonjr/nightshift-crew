@@ -32,7 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from crew.runlog import (
+from crew.runlog import (checked_path, 
     ReadOnlyDb,
     escape_cell,
     evidence_dir_for,
@@ -148,8 +148,8 @@ def check_morning_report(evidence_dir, queue_items, explicit) -> dict:
     if report is None:
         return _check("morning_report", False, "no morning report found")
     try:
-        text = report.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        text = checked_path(report).read_text(encoding="utf-8", errors="replace")
+    except (OSError, RuntimeError, ValueError):
         return _check("morning_report", False, "cannot read {}".format(report))
     if queue_items is None:
         return _check("morning_report", False, report.name + ": queue unreadable, item coverage not checked")
