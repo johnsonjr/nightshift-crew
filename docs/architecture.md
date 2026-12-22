@@ -1,82 +1,88 @@
 # nightshift-crew architecture
 
-nightshift-crew is the Omega multi-agent crew that fixes real SonarQube issues
-overnight on the `johnsonjr/click` and `johnsonjr/requests` forks of
+nightshift-crew is a four-role crew that works on real SonarQube issues
+overnight, in the `johnsonjr/click` and `johnsonjr/requests` forks of
 [pallets/click](https://github.com/pallets/click) and
-[psf/requests](https://github.com/psf/requests). Tirion is the main code writer,
-an independent Verifier reviews every change, and a SonarQube PR quality gate
-must pass before any fix is merged.
+[psf/requests](https://github.com/psf/requests). Omega runs the roles in order
+and keeps the checkpoints. The crew produces verified local changes for a
+person to review. It never commits, pushes, opens pull requests or merges.
 
 ## Roles
 
-- **Watcher** — polls SonarQube for open issues on the click and requests
-  forks. It triages findings against the safety policy
-  (`config/safety.json`: allowed repos, rule prefixes, per-night issue cap) and
-  enqueues only issues deemed safe to attempt. Enqueueing is idempotent: the
-  same SonarQube issue key never enters the queue twice, so repeated polling
-  cycles cannot duplicate work.
-- **Fixer** — takes one queued issue at a time and invokes Tirion headless on a
-  fresh branch cut from the fork's base. Tirion writes the code change; the
-  Fixer then runs the project's test suite and only proceeds when tests are
-  green. On success it opens a pull request with the fix.
-- **Verifier** — independently re-runs the test suite from a clean checkout of
-  the PR branch and reviews the diff against the reported issue. It does not
-  trust the Fixer's output: it confirms the findings actually cleared and the
-  change is minimal and in scope. It also confirms the SonarQube PR quality
-  gate result. Only a Verifier approval allows a merge.
-- **Reporter** — collects the outcome of every item processed overnight (fixed,
-  failed, skipped, merged, rejected) and writes the morning report summarizing
-  what the crew accomplished and what still needs attention.
+- **Watcher** polls SonarQube Cloud for unresolved issues in both forks. It
+  applies the safety policy in `config/safety.json`: only the listed repos, no
+  blocker issues, and only the listed rule prefixes (an empty list allows every
+  rule). The issue key is the primary key of the queue, so polling again never
+  adds the same issue twice.
+- **Fixer** takes one queued issue at a time. It works on a new
+  `crew/<issue-key>` branch in an isolated clone of the fork's local `main`. It
+  tries OpenCode first, then Codex, then a paid DeepSeek model with a hard
+  spending cap, moving on only when the previous agent leaves no diff. Setting
+  `NIGHTSHIFT_FIXER_BACKEND=tirion` uses Tirion instead. The change must touch
+  only the file named in the issue. The Fixer does not run the tests.
+- **Verifier** is plain Python and calls no model. It runs as a separate process
+  on the Fixer's working copy, and checks that the diff is not empty, touches
+  only the expected file and adds no suppression comments. It then runs the
+  project's full test suite, which must exit cleanly with at least the baseline
+  number of passing tests: 2,681 for Click and 619 for Requests.
+- **Reporter** writes the morning report: counts, items that need a person,
+  what is still queued, and the Verifier's evidence for each item.
 
 ## Data flow
 
-1. Watcher polls SonarQube issues for both forks and applies the safety
-   policy from `config/safety.json` (allowed repos, allowed rule prefixes,
-   `max_issues_per_night` cap).
-2. Safe issues are enqueued into a persisted work queue, one item per
-   SonarQube issue, with the issue key as the idempotency identity.
-3. Fixer dequeues an item, runs Tirion headless on a dedicated branch, and
-   runs the tests. A green run leads to an opened PR; a red run marks the item
-   failed and moves on.
-4. Verifier re-runs tests, reviews the diff, and checks the SonarQube PR gate.
-   On approval the PR merges; on rejection the item is recorded as rejected.
-5. Reporter reads the persisted checkpoints and queue state and emits the
-   morning report.
+1. The Watcher writes safe issues to an inbox database.
+2. The runner admits up to 12 new issues a night to the work queue. The nightly
+   window resets at noon UTC.
+3. The Fixer attempts one issue per cycle, up to 12 a night. A change confined
+   to the right file moves the issue to `tests_run`, which means "ready for the
+   Verifier". Anything else is marked `failed`.
+4. The Verifier writes a verdict file and marks the issue `verified` or
+   `failed`. Failed issues are not retried automatically.
+5. The Reporter refreshes the report at the end of the cycle.
+6. A person reviews each change and decides whether to open a pull request.
 
-Each step writes its outcome before moving on, so the queue, checkpoints, and
-reports stay consistent with what actually happened even if the crew is
-interrupted mid-run.
+The queue also has `pr_opened`, `merged` and `rejected` statuses. The crew never
+sets them; they are there for the manual steps after the run.
 
 ## Crash recovery
 
-All crew state is persisted, not kept in memory:
+State is kept on disk in two places. SQLite holds the queue, attempts, results
+and verification reservations. Omega's run store holds a checkpoint for each
+workflow step. If they disagree after a crash, SQLite wins.
 
-- **Persisted queue** — the work queue of enqueued issues lives on disk, so a
-  crash loses nothing that the Watcher already accepted. Items carry their
-  SonarQube issue key, which is what makes enqueueing idempotent: a restart
-  that re-polls SonarQube will not re-add issues already queued or processed.
-- **Checkpoints** — every role records a checkpoint when it finishes an item
-  (queued, attempted, tests-run, PR-opened, verified, merged, failed,
-  rejected). Checkpoints are append-only and keyed by issue key plus stage.
-- **Zero repeated finished items** — on restart, each role reads the
-  checkpoints first and skips any item whose pipeline already reached a
-  terminal or completed stage. An item that finished before the crash is never
-  re-fixed, re-verified, re-merged, or double-counted in the report; at worst
-  an item whose crash happened mid-stage resumes from its last completed
-  checkpoint.
+On restart, the runner resumes the unfinished Omega run from its last checkpoint
+and settles the interrupted issue:
+
+| State when the crew stopped | What happens on restart |
+| --- | --- |
+| Finished (`verified` or `failed`) | Skipped |
+| Fixer process still running | Work waits until that process has gone |
+| Fix started, valid change on disk | The change goes to the Verifier |
+| Fix started, no valid change | Marked `failed`, not retried |
+| Change saved, not yet verified | Verified once |
+| Verification started, matching verdict saved | The verdict is used |
+| Verification started, no usable verdict | Marked `failed` |
+
+A valid change is the same single-file diff, on the expected branch and base
+commit. If a digest was recorded before the crash, it has to match.
+
+Two drills test this by killing Omega with SIGKILL: `npm run drill` stops it
+during a fix, and `npm run drill:gap` stops it after the change is saved but
+before Omega's checkpoint. Both use test fixtures and make no model calls.
 
 ## Quality gates
 
-Two gates stand between a fix and its merge:
+- **Tests** are enforced in code. The Verifier cannot mark an issue `verified`
+  unless the test suite passes at or above the baseline.
+- **SonarQube** checks this repository's own code. For fixes to Click and
+  Requests, the Verifier does not rescan with SonarQube, so the reviewer needs
+  to confirm that the issue has cleared.
+- `require_tests_pass` and `require_sonarqube_gate` in `config/safety.json`
+  state the policy for merging. No code reads them; the person merging applies
+  them.
 
-- **SonarQube gate** — the SonarQube PR quality gate must pass on every pull
-  request, and the gate is also monitored on `main` so a regression that slips
-  through is visible immediately. `require_sonarqube_gate` in
-  `config/safety.json` makes the PR gate mandatory for the crew.
-- **Tests green before merge** — the Fixer runs the test suite before opening
-  a PR, and the Verifier independently re-runs the same suite before
-  approving. `require_tests_pass` in `config/safety.json` enforces this: no PR
-  is merged with failing tests, even if the SonarQube gate is satisfied.
+## Limits
 
-A fix merges only when both gates pass and the Verifier has approved; anything
-else stays open, unmerged, and is reported on.
+A `verified` change is small, in the right file and breaks no tests. That does
+not prove it is correct. Many of the issues are in workflow, shell and packaging
+files that the test suites do not exercise, so human review matters most there.
