@@ -20,7 +20,7 @@ run artifacts in [`evidence/night-20261221-v2/`](../evidence/night-20261221-v2/)
 - [x] SonarCloud quality gate on `main`: **OK** at `7785242`, 0 open issues, 0 security hotspots (must be OK).
 - [x] PR `sprint2/b27-b28-morning-prep` ([PR #17](https://github.com/johnsonjr/nightshift-crew/pull/17)) merged after the run finished and Sonar was OK; evidence published in [PR #18](https://github.com/johnsonjr/nightshift-crew/pull/18) and [PR #19](https://github.com/johnsonjr/nightshift-crew/pull/19).
 - [x] README evidence table updated with real links: [README evidence and demo](../README.md#evidence-and-demo). Repo tests: 237 pytest passed, ruff clean.
-- [ ] Demo video recorded from the real run (see `docs/demo-shotlist.md`): pending recording.
+- [x] Demo video recorded (see `docs/demo-shotlist.md`): https://youtu.be/Ip0VMxahe84, 2:50.
 - [ ] Harness audit: `hh audit-log runs/nightshift-dec16`: pending.
 - [x] IP terms checked and flagged to JJ: the event page does not state IP terms; flagged to JJ. The repo is public under [Apache-2.0](../LICENSE), as JJ approved.
 
@@ -32,11 +32,11 @@ run artifacts in [`evidence/night-20261221-v2/`](../evidence/night-20261221-v2/)
 
 | Field | Draft value |
 | --- | --- |
-| Project name | Night Shift Crew [PENDING JJ CONFIRM] |
-| Tagline | [PENDING JJ] |
+| Project name | Night Shift Crew |
+| Tagline | Four agents that work through SonarQube findings overnight and leave the merge decision to you |
 | Repository URL | https://github.com/johnsonjr/nightshift-crew (public, Apache-2.0) |
-| Demo video URL | [ ] pending recording |
-| Description | [PENDING JJ: short description of the Watcher / Fixer / Verifier / Reporter crew] |
+| Demo video URL | https://youtu.be/Ip0VMxahe84 |
+| Description | Night Shift Crew works through SonarQube findings while you sleep. A Watcher picks up open findings, a Fixer edits an isolated clone, a Verifier checks the diff and reruns the tests, and a Reporter writes the morning report. The core was built with Tirion, and the agents run on Omega. |
 | Unattended run log (6+ h) | https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/night-timeline-2026-12-22.md and https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/events.jsonl (7.24 h unattended); same log in https://github.com/johnsonjr/nightshift-crew/tree/main/runs |
 | Crash-recovery evidence | https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/drill-fixer-in-flight.json and https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/drill-after-fixer-persist.json |
 | Sample morning report | https://github.com/johnsonjr/nightshift-crew/blob/main/evidence/night-20261221-v2/morning-report-2026-12-22.md |

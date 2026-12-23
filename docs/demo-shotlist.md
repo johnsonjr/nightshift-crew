@@ -1,6 +1,9 @@
 # Demo video: plan and script
 
-Target length is 2:45. The hard limit is 3:00. Everything on screen is real:
+**Final video:** https://youtu.be/Ip0VMxahe84 (2:50). The scene times below are the original plan, so they
+differ slightly from the final cut.
+
+Target length was 2:45. The hard limit is 3:00. Everything on screen is real:
 no slides, no mock output, and any sped-up footage is labelled.
 
 If a command's output doesn't match the narration, change the narration.
@@ -76,9 +79,9 @@ export RUN=omega/.runs/night-20261221-v2 E=evidence/night-20261221-v2
 
 **Screen:** the morning report on GitHub, Counts table in view.
 
-> This is the morning report from last night's run. Four agents worked through
-> SonarQube issues in my forks of Click and Requests. Twenty fixes verified, one
-> failed, three still queued. Nothing merged. That decision is mine.
+> Fixing SonarQube findings is a chore, so I built four agents to do it overnight.
+> This is last night's report, from my forks of Click and Requests. Twenty fixes
+> verified, one failed, three still queued. Nothing merged. That decision is mine.
 
 ### Scene 2 · 0:15–0:45 · Tirion builds the crew
 
@@ -156,26 +159,48 @@ python3 -m crew.validate_run --run-dir "$RUN" --min-hours 6.0 \
 
 ### Scene 6 · 1:47–2:20 · Pull the plug
 
-**Screen:** both drills, live and at normal speed. They took about 6 and 5
-seconds in testing. Caption: `test fixtures, no model calls`.
+**Screen:** three panes: the crew, a second terminal, and the live event log. Kill
+the crew by hand halfway through the third job, then restart it. Then run the
+second drill. Caption: `test fixtures`.
+
+Run these from `omega/`. First, create a fresh set of four test jobs:
 
 ```bash
-cd omega && export F='{case, signal, before: .sqliteBefore, after: .sqliteAfter, sameRun: (.originalOmegaRunId == .resumedOmegaRunId), fixerRepeats: .completedFixerExecutionsRepeated, verifierRepeats: .completedVerifierExecutionsRepeated, pass}'
+S=$(node --input-type=module -e "import {newState,setupRepo,seed} from './test/fixture.mjs'; import {basename} from 'node:path'; const d=newState(); setupRepo(d); seed(d,['job-1','bad','crash','job-4']); console.log(basename(d))")
 ```
+
+In the first terminal, start the crew. It stops responding on the third job, `crash`:
 
 ```bash
-npm run -s drill 2>/dev/null | jq "$F"
+node scripts/drill.mjs worker $S hang plug-test 4 2>/dev/null
 ```
+
+In a second terminal with the same `$S`, pull the plug:
 
 ```bash
-npm run -s drill:gap 2>/dev/null | jq "$F"
+pkill -9 -f $S
 ```
 
-> Nothing crashed overnight, so here's a crash on purpose, using test fixtures.
-> The drill kills Omega with SIGKILL while the Fixer is working, then restarts it.
-> It resumes the same run and repeats no finished work. The half-done fix is
-> marked failed. In the second drill, the fix was already saved before the kill.
-> This time Omega resumes, sends it to the Verifier once, and it passes.
+Restart it in the first terminal, then count how often each job ran:
+
+```bash
+node scripts/drill.mjs worker $S resume plug-test 2 2>/dev/null | jq -c '{issue_key,outcome}'
+jq -r 'select(.event=="invoked") | .role+" "+.key' .runs/$S/effects.jsonl | sort | uniq -c
+```
+
+Then run the second drill:
+
+```bash
+npm run -s drill:gap 2>/dev/null | jq '{case, signal, sqliteBefore, sqliteAfter, completedFixerExecutionsRepeated, completedVerifierExecutionsRepeated, pass}'
+```
+
+> Nothing crashed overnight, so I'll crash it on purpose, using test fixtures. The
+> crew gets through two jobs, and the Fixer starts a third. Now I kill it.
+> Everything stops, halfway through a job. I start it again. Omega resumes the same
+> run, and marks the half-done fix as failed. Then it takes the last job. Every job
+> ran once. No finished work was repeated. In a second drill, the fix is saved just
+> before the kill. You can run it yourself, from the README. This time Omega sends
+> it to the Verifier once, and it passes.
 
 ### Scene 7 · 2:20–2:45 · The failure, and the close
 
@@ -221,6 +246,6 @@ git -C "$RUN/workspaces/7b147bbf-9308-4940-923c-18c9ebddf06f/requests" diff -- p
 ## Before submitting
 
 - [ ] The video is under 3:00 and plays while signed out.
-- [ ] Tirion, the agents and the pull-the-plug test are all visible.
-- [ ] The video link is in the README evidence table.
+- [x] Tirion, the agents and the pull-the-plug test are all visible.
+- [x] The video link is in the README evidence table.
 - [ ] The Sonar link and the Tirion and Omega feedback form are submitted too.
