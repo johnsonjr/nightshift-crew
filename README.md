@@ -94,7 +94,7 @@ From `omega/`, follow live events with `tail -f state/events.jsonl` once the fil
 | SIGKILL crash drills | **2 passed**. [Fixer in flight](evidence/night-20261221-v2/drill-fixer-in-flight.json) · [After Fixer persist](evidence/night-20261221-v2/drill-after-fixer-persist.json) |
 | [Raw run log](evidence/night-20261221-v2/events.jsonl) | The unedited `events.jsonl` from `night-20261221-v2`: **3,198 timestamped events**, 1.66 MB, secret-scanned before check-in. Also in [`runs/`](runs/README.md). |
 | [SHA-256 checksums](evidence/night-20261221-v2/SHA256SUMS.txt) | `SHA256SUMS.txt` covers every file in `evidence/night-20261221-v2/`; verify with `cd evidence/night-20261221-v2 && shasum -a 256 -c SHA256SUMS.txt`. |
-| Demo video link | Pending recording |
+| [Demo video](https://youtu.be/Ip0VMxahe84) | 2:50. Shows Tirion's saved session log, the overnight run and the pull-the-plug test. Terminal scenes are screen recordings; the crash tests use test fixtures. |
 
 ## License
 
